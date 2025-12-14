@@ -1,0 +1,1002 @@
+BRANCH 7 – FREEHAND SLICE DRAWING
+(connect InputRouter → QS_SliceLine, create SliceData)
+
+---
+
+**GOAL**
+Turn your clean input events (Branch 5) + neon line prefab (Branch 6) into:
+
+1. A slice that visually follows your finger in real time.
+2. A **SliceData** object (points, length, timing, etc.) that later branches will feed into:
+
+   * shape intersection (Branch 11)
+   * cut events & portals (Branch 14–15)
+   * difficulty stats (hit rate, chain length, etc.)
+
+No gameplay yet. Just **recording clean slice paths** and drawing them.
+
+---
+
+## 1. Architecture: who owns what
+
+To keep responsibilities tight and future-proof:
+
+* **`QS_InputRouter`** (Branch 5):
+
+  * Still the only thing talking to `Input.*`.
+  * Emits PointerStart/Move/End.
+
+* **`QS_SliceLineController`** (from Branch 6, on the prefab):
+
+  * Owns the actual LineRenderer (visual).
+  * Maintains the list of sampled points for this one slice.
+  * Knows how to:
+
+    * Begin a slice
+    * Append sample points
+    * Finalize and freeze/fade out
+
+* **NEW: `QS_SliceManager`** (this branch):
+
+  * Lives on `SlicingRoot` in QS_Main.
+  * Subscribes once to `QS_InputRouter` events.
+  * On pointer events, it:
+
+    * Spawns / reuses ONE active `QS_SliceLine` instance
+    * Drives that instance’s `Begin/Update/End`
+    * Receives a final **SliceData** from the instance when finished and stores it in a short-lived buffer for later systems to consume (Branches 11–12).
+
+Think of it as:
+
+> Router → Manager → SliceLineController → SliceData
+
+---
+
+## 2. Scene wiring & file locations
+
+### 2.1 Scene hierarchy (QS_Main)
+
+Under `WorldRoot` you should already have:
+
+* `SlicingRoot` (Branch 6) – parent for slice instances.
+
+Add:
+
+* `SlicingRoot`
+
+  * (Component) `QS_SliceManager`  ← new in this branch
+
+You should **not** add the manager to other objects; all slice orchestration lives here.
+
+### 2.2 Script placement
+
+* `QS_SliceManager.cs`
+
+  * Path: `Assets/QuantumSlice/Scripts/Gameplay/QS_SliceManager.cs`
+  * Namespace: `QuantumSlice.Gameplay`
+
+* `QS_SliceLineController.cs` was created in Branch 6; this branch will **extend its behavior**, not rewrite it from scratch.
+
+* Define `SliceData` + `SliceSample` as **plain data types** in their own file (no MonoBehaviour):
+
+  * `Assets/QuantumSlice/Scripts/Gameplay/QS_SliceData.cs`
+  * Namespace: `QuantumSlice.Gameplay`
+
+---
+
+## 3. Slice data model (what we store per slice)
+
+Create a clear, minimal data model that later branches can easily reason about.
+
+### 3.1 `SliceSample` (one point)
+
+Each sampled point stores:
+
+* `Vector2 worldPos` – world-space position (already clamped by InputRouter).
+* `float time` – `Time.time` (or time since slice start).
+* (Optional) `Vector2 velocity` – approximate velocity, can be computed later if needed, don’t overcomplicate now.
+
+### 3.2 `SliceData` (one full slice)
+
+Holds:
+
+* `List<SliceSample> samples` – ordered from start to end.
+* `float startTime` / `float endTime`
+* `float totalLength` – sum of segment distances (in world units).
+* `Bounds2D bounds` (you can represent as `Vector2 min`, `Vector2 max` or a `Rect`):
+
+  * minX, maxX, minY, maxY – helps quickly skip shapes outside the slice area later.
+* `int pointerId` – from InputRouter; currently always 0/one finger, but future-proof.
+* `bool isValid` – for cases where slice was too short / too few points.
+
+**Rules:**
+
+* A valid slice must have at least **N_minPoints** (e.g. 2–3) and a minimum length (e.g. 0.5 world units).
+* If invalid, `isValid = false`; later branches can ignore it.
+
+---
+
+## 4. Sampling rules (how we record the path)
+
+We need to avoid over-sampling (perf + jitter) while still capturing intent.
+
+Inside `QS_SliceLineController`:
+
+### 4.1 Parameters (serialized)
+
+Add fields (exposed in Inspector):
+
+* `float minSampleDistance = 0.12f;`
+
+  * New sample only if distance from last sample ≥ this.
+  * ~ one “thickness” of the line is a good starting point.
+
+* `int maxSamples = 128;`
+
+  * Hard cap on how many points we record per slice.
+  * If reached, we stop adding new points (the tail still draws to last sample).
+
+* (Optional) `float maxSliceDuration = 1.0f;`
+
+  * Safety limit (seconds) to prevent crazy long drags.
+
+### 4.2 Sampling logic (conceptual)
+
+On `BeginSlice(startPos, time)`:
+
+* Clear internal samples list.
+* Add first `SliceSample` at `startPos`.
+* Reset `totalLength = 0`.
+* Initialize `bounds` to that point.
+
+On `AddSample(newPos, time)`:
+
+1. Compute distance `d` from last sample’s `worldPos`.
+2. If `d < minSampleDistance` → ignore (no new sample).
+3. If `samples.Count >= maxSamples` → ignore (cap reached).
+4. Otherwise:
+
+   * Append new `SliceSample`.
+   * Increase `totalLength += d`.
+   * Expand `bounds` to include newPos.
+   * Update LineRenderer’s points: either:
+
+     * Set position count to samples.Count and copy positions, or
+     * Maintain an internal `Vector3[]` to reuse.
+
+On `EndSlice(endPos, time)`:
+
+* Optionally one last sample if distance from last sample ≥ minSampleDistance.
+* Set `endTime = time`.
+* Evaluate validity:
+
+  * If `samples.Count < 2` OR `totalLength < minSliceLength` (e.g., 0.5 units) → mark invalid.
+* Freeze the line (stop updating), let manager decide what to do with it (fade/recycle).
+
+---
+
+## 5. SliceManager behavior (how input drives one active slice)
+
+`QS_SliceManager` is the only script that subscribes to `QS_InputRouter`.
+
+### 5.1 Fields & references
+
+On the MonoBehaviour (Inspector):
+
+* `QS_InputRouter inputRouter` – drag from InputRoot.
+* `QS_PlayfieldConfig playfieldConfig` – optional, but good to have if you want to filter vertical range.
+* `GameObject slicePrefab` – reference to `QS_SliceLine` prefab.
+* (Optional) lifetime params:
+
+  * `float sliceLifeAfterEnd = 0.2f;` – how long the visual stays before being destroyed/recycled.
+
+### 5.2 State machine for “one slice at a time”
+
+Internal state:
+
+* `QS_SliceLineController activeSlice` – current active slice instance.
+* `int activePointerId` – pointer id from InputRouter (-1 if none).
+* `List<SliceData> recentSlices` – a small buffer (e.g., last ~4 slices) for later systems to poll.
+
+Behavior:
+
+1. **On PointerStartEvent**
+
+   * If `activeSlice != null` → ignore (we support only one at a time).
+   * If `event.isOverUI` → ignore.
+   * Optionally, check Y is within a playable band (e.g., above danger line).
+   * Instantiate `slicePrefab` as child of `SlicingRoot`.
+   * Get its `QS_SliceLineController`.
+   * Call `BeginSlice(worldPos, time)`.
+   * Set `activeSlice` + `activePointerId`.
+
+2. **On PointerMoveEvent**
+
+   * If `pointerId != activePointerId` OR `activeSlice == null` → ignore.
+   * Call `activeSlice.AddSample(worldPos, time)`.
+
+3. **On PointerEndEvent**
+
+   * If `pointerId != activePointerId` OR `activeSlice == null` → ignore.
+   * Ask `activeSlice` to `EndSlice(worldPos, time)` and **return a SliceData object**.
+   * Push that SliceData into `recentSlices` (maintain max N entries; drop oldest).
+   * Mark `activeSlice` as finished and either:
+
+     * Destroy its GameObject after `sliceLifeAfterEnd`, OR
+     * Mark it “available” for pooling in a later branch.
+   * Clear `activeSlice` and `activePointerId = -1`.
+
+Later, Branch 11–12 will read from `recentSlices` each frame (or on demand) to process intersection and generate CutEvents.
+
+---
+
+## 6. Visual & feel tuning (what to test)
+
+Once manager + controller logic exist:
+
+1. Enter Play via QS_Bootstrap → QS_Menu → QS_Main.
+2. In Game view (1080×1920 preset), drag mouse/finger across play area.
+
+You should get:
+
+* Neon line **appearing under your finger** with only a slight lag (rendering).
+* Path that looks smooth but not “wobbly noisy”.
+* No massive spikes in points (use Scene → select a slice instance and see how many positions are being fed into LineRenderer).
+* When you lift, the slice **freezes** briefly, then disappears.
+
+Debug help:
+
+* Optionally, let `QS_SliceLineController` draw gizmos for each sample point as small dots (in Scene view only) so you can visually check spacing.
+
+---
+
+## 7. Constraints from difficulty & performance (why these numbers)
+
+Linking back to the QS Difficulty increments:
+
+* We assumed a human can perform roughly one decisive action every ~0.55s.
+* Our sampling should give enough detail within that time without generating 1000 points per swipe.
+
+With `minSampleDistance ≈ 0.12` and max slice length ~12–14 units across the field, a typical aggressive slice might generate:
+
+* 12 / 0.12 ≈ 100 samples (upper bound; real swipes shorter)
+* That’s fine with `maxSamples = 128`.
+
+This keeps memory stable and intersection math in later branches cheap, while still preserving the shape of the swipe.
+
+---
+
+## 8. How to use Codex for this branch (without chaos)
+
+When you ask Codex to implement:
+
+1. **First pass: `QS_SliceData` types**
+
+   * Give it a very small, focused prompt:
+
+     * “Create a non-MonoBehaviour C# file `QS_SliceData` in namespace `QuantumSlice.Gameplay` with two structs/classes `SliceSample` and `SliceData` with these fields…”
+   * Emphasize: no methods beyond simple helpers (like computing bounds) to keep it clean.
+
+2. **Second pass: extend `QS_SliceLineController`**
+
+   * Paste the existing file generated in Branch 6 into Codex.
+   * Append this Branch 7 spec section about **sampling rules** and **Begin/Add/EndSlice behavior**.
+   * Explicitly say: “Keep the existing static two-point test method, but add support for multi-point freehand slices using an internal list of samples. Do not add input handling.”
+
+3. **Third pass: create `QS_SliceManager`**
+
+   * New file, paste the outline of fields and behavior from Section 5.
+   * Provide the public event signatures from `QS_InputRouter` so Codex knows what to subscribe to.
+   * Emphasize:
+
+     * Only one active slice.
+     * Use `slicePrefab` and `SlicingRoot`.
+     * Store finished SliceData objects in a simple `List<SliceData>`.
+
+4. After each code-generation step, **you** handle:
+
+   * Adding components in the scene (SlicingRoot → QS_SliceManager).
+   * Assigning references in Inspector (InputRouter, PlayfieldConfig, slice prefab).
+
+This keeps Codex from rewriting unrelated systems and scopes each task to a single file.
+
+---
+
+## 9. BRANCH 7 SUCCESS CHECKLIST
+
+* [ ] `QS_SliceData.cs` exists with clear `SliceSample` + `SliceData` data-only types.
+* [ ] `QS_SliceLineController`:
+
+  * Maintains an internal ordered list of samples.
+  * Enforces `minSampleDistance`, `maxSamples`, and `minSliceLength`.
+  * Provides methods like `BeginSlice`, `AddSample`, `EndSlice` and returns a `SliceData`.
+* [ ] `QS_SliceManager`:
+
+  * Lives on `SlicingRoot` in QS_Main.
+  * Subscribes to `QS_InputRouter` once.
+  * Manages at most one active slice at a time.
+  * Spawns QS_SliceLine prefab on start, updates it on move, finalizes & stores SliceData on end.
+* [ ] In-game, dragging draws a freehand neon line that follows your finger, caps its detail, and vanishes after you release.
+* [ ] A small set (e.g., last 4) of SliceData objects is available every time a slice finishes, ready for intersection logic in later branches.
+
+END OF BRANCH 7 GUIDE
+
+
+BRANCH 8 – SHAPE PREFABS (CIRCLE / SQUARE / TRIANGLE)
+
+GOAL
+Create three **production-ready shape prefabs** (circle, square, triangle) that:
+
+* Look clean & neon in 1080×1920 portrait
+* Have correct 2D colliders and Rigidbody2D setup
+* Live on the right layers/tags so later systems (spawner, pooling, portals, scoring, difficulty) can use them safely 
+
+No movement logic yet. No spawning yet. Just **beautiful, bulletproof building blocks**.
+
+---
+
+## 1. Dependencies & Scene Context
+
+Assumes Branch 1–7 are done:
+
+* `QS_Main` scene exists with:
+
+  * `QuantumSliceRoot / WorldRoot / PlayAreaRoot / SlicingRoot / BackgroundRoot / EffectsRoot / DebugRoot`. 
+  * `QS_PlayfieldConfig` on `PlayAreaRoot` defining:
+
+    * left/right bounds (≈ -3 / +3)
+    * lanes at x = -2, 0, +2
+    * spawn/danger/kill lines (7, -5, -6). 
+
+We **do not** touch difficulty curves or spawn math here (that’s Branch 9+). We just make shapes that fit those bounds nicely.
+
+---
+
+## 2. Project & Folder Layout
+
+Add the following folders under `Assets/QuantumSlice`:
+
+* `Art/Shapes` – sprite textures (or vector shapes) for circle/square/triangle
+* `Prefabs/Shapes` – the actual prefabs:
+
+  * `QS_Shape_Circle`
+  * `QS_Shape_Square`
+  * `QS_Shape_Triangle`
+* `Scripts/Gameplay` – base shape script (non-movement)
+
+  * `QS_Shape.cs` (MonoBehaviour)
+  * (later Branches may add more types, but this is the base)
+
+Everything shape-related should be discoverable from these folders by just reading the .txt guide.
+
+---
+
+## 3. Visual Identity & World Scale
+
+### 3.1 Target size (world units)
+
+Design one **“standard” shape size** so it:
+
+* Fits comfortably in a lane (lanes 2 units apart) without touching neighbors
+* Looks good on a 1080×1920 screen
+
+Guideline:
+
+* **Target world radius ~0.6 units** (diameter ~1.2 units)
+
+  * Two shapes on adjacent lanes will have centers 2 units apart, edges ≈ 2 - 1.2 = 0.8 units apart → safe spacing.
+  * At camera ortho size 5, this reads clearly without being tiny.
+
+When you import sprites, scale them so that in the scene, the visible width/height of each shape is ~1.2 world units.
+
+### 3.2 Look
+
+For all three shapes:
+
+* Neon visual:
+
+  * Either solid fill with bright color + subtle outer glow (via URP bloom later), or outline + slightly darker fill.
+* Use 2–3 canonical colors only for v1:
+
+  * e.g., Circle = Cyan, Square = Magenta, Triangle = Yellow
+* Sorting:
+
+  * Sorting Layer: `Shapes` (create this layer if not already) 
+  * Order in Layer: below `Slices` (so slice lines draw over shapes), above `Background`.
+
+We’re not locking colors permanently; we just standardize v1 so it’s easy to inspect.
+
+---
+
+## 4. Physics & Collision Rules
+
+We want shapes to be **simulation-friendly** but not driven by gravity / collisions for movement; motion will be **script-controlled** using the difficulty model (shapeSpeed(D) etc.) later. 
+
+For each shape prefab:
+
+1. **Rigidbody2D**
+
+   * Body Type: **Kinematic**
+   * Gravity Scale: 0
+   * Collision Detection: Continuous (safer when moving fast)
+   * Simulated: ON
+   * Constraints:
+
+     * Freeze Rotation Z: ON (we don’t want random spinning unless we explicitly add it later)
+
+2. **Collider2D** (matching the visual)
+
+   * Circle:
+
+     * `CircleCollider2D` with radius aligned to art radius (~0.6 units).
+   * Square:
+
+     * `BoxCollider2D` sized to match visible square (width/height ~1.2 units).
+   * Triangle:
+
+     * `PolygonCollider2D` with 3 points forming an equilateral or isosceles triangle aligned to the sprite.
+
+3. **IsTrigger**
+
+   * Set **IsTrigger = true** on all colliders:
+
+     * Shape–shape physics responses are not needed.
+     * Slice intersection & portals will use trigger checks and custom math.
+
+This keeps physics simple and predictable; all “gameplay” interactions come from our own intersection & portal/cut logic later.
+
+---
+
+## 5. Layers, Tags, and Naming Conventions
+
+To make later branches 100% deterministic:
+
+### 5.1 Tags
+
+Create tags:
+
+* `QS_Shape` – generic tag for all shape prefabs.
+* If you want, you can later add more specific tags (`QS_ShapeDangerous`, etc.), but **v1 uses just `QS_Shape`**.
+
+Assign:
+
+* Tag of each prefab root: `QS_Shape`.
+
+### 5.2 Layers
+
+Sorting layers (render):
+
+* `Background` (already used)
+* `Shapes` (new)
+* `Slices` (already set up in Branch 6)
+
+Physics layers (Layer column):
+
+* Create a layer `QS_Shape`.
+* Assign all three prefabs to `QS_Shape` layer.
+
+Later, Branch 11 (intersection) and Branch 13+ (portals) can use this layer to filter collision checks and raycasts, without guessing.
+
+---
+
+## 6. Base Script: QS_Shape (no movement yet)
+
+Create a **single base script** attached to all shape prefabs that:
+
+* Holds **identity and config**, not behavior.
+* Is small and easy for Codex to reason about.
+
+Conceptually, `QS_Shape` should store:
+
+* **Shape ID**: string or enum (`Circle`, `Square`, `Triangle`).
+* **Base score value** for destroying this shape (e.g., 10 / 15 / 20).
+* **Danger level** or role:
+
+  * e.g., `isThreat = true` (these can cause leaks if they pass danger line).
+* **Visual group**:
+
+  * field for a Material reference or color, so later we can theme shapes per difficulty/cycle.
+* **Size**:
+
+  * optional read-only radius/half-extents derived from collider for intersection math.
+* **Pooling hooks**:
+
+  * A simple API like “OnSpawnFromPool / OnDespawnToPool” that later pooling branch can call.
+
+QS_Shape SHOULD NOT:
+
+* Move the shape.
+* Handle portals or slice logic.
+* Touch input or scoring directly.
+
+It should be the **“data capsule”** attached to the visual/physics object.
+
+---
+
+## 7. Concrete Prefab Requirements
+
+For each of the three:
+
+### 7.1 `QS_Shape_Circle`
+
+* Root GameObject: `QS_Shape_Circle`
+* Parent: when instantiated, must be under `PlayAreaRoot` (or a ShapesRoot we’ll add in Branch 9).
+* Components:
+
+  * SpriteRenderer:
+
+    * Sprite: circle sprite from `Art/Shapes`
+    * Sorting Layer: `Shapes`
+    * Order: 0 (we can layer other VFX above later)
+  * Rigidbody2D (Kinematic, trigger collider via CircleCollider2D)
+  * Collider: CircleCollider2D with radius tuned to art (~0.6)
+  * QS_Shape script:
+
+    * shapeType: Circle
+    * baseScore: e.g., 10
+    * isThreat: true
+
+### 7.2 `QS_Shape_Square`
+
+Similar structure, with:
+
+* BoxCollider2D sized to sprite (1.2 x 1.2 world units approx).
+* shapeType: Square
+* baseScore: e.g., 15
+
+### 7.3 `QS_Shape_Triangle`
+
+* Use a triangle sprite.
+* PolygonCollider2D:
+
+  * 3 main points, aligned tightly to triangle edges; test in Scene view for precise fit.
+* shapeType: Triangle
+* baseScore: e.g., 20
+
+The **exact score numbers** can be placeholders for now; later difficulty/scoring branches may override them, but we want sane defaults.
+
+---
+
+## 8. Validation Steps
+
+In `QS_Main`:
+
+1. Under `PlayAreaRoot`, create a temporary `ShapesDebugRoot` and manually place:
+
+   * One instance of each prefab at:
+
+     * Circle at lane X = -2, Y = 3
+     * Square at lane X = 0, Y = 3
+     * Triangle at lane X = +2, Y = 3
+
+2. In Game view (1080×1920):
+
+* Confirm shapes are:
+
+  * Fully visible
+  * Nicely sized (not tiny / not enormous)
+  * Clearly distinguishable from each other.
+
+3. Enable Gizmos in Scene view:
+
+* Check colliders align with visuals (no huge gaps or overhang).
+* Make sure all shapes:
+
+  * Are on `QS_Shape` layer.
+  * Have tag `QS_Shape`.
+  * Have Rigidbody2D as Kinematic + IsTrigger colliders.
+
+4. Run from QS_Bootstrap → QS_Menu → QS_Main:
+
+* No errors in Console from missing scripts or components.
+* Shapes just sit there (no movement, which is correct at this stage).
+
+---
+
+## 9. How Branch 9+ Will Use This
+
+Branch 9 – Shape Spawner:
+
+* Will:
+
+  * Instantiate or pool these prefabs at `spawnLineY` (7 units, from config).
+  * Set their vertical velocities based on `shapeSpeed(D)` from difficulty model. 
+  * Ensure they move down and despawn past `killLineY`.
+
+Because Branch 8:
+
+* Unified tags/layers
+* Sized shapes appropriately
+* Gave them consistent colliders & base data
+
+…Branch 9 only has to worry about **when and where** to spawn, not “what is a shape”.
+
+---
+
+## 10. Codex Usage Guidelines for Branch 8
+
+When you involve Codex:
+
+1. Ask it to create **only**:
+
+   * `QS_Shape` script structure (fields, simple methods) in `QuantumSlice.Gameplay` namespace.
+   * Do **not** let it touch `QS_PlayfieldConfig`, InputRouter, or difficulty code.
+
+2. You handle all Unity editor steps:
+
+* Sprite import & scaling
+* Collider resizing and tuning
+* Tag/layer assignment
+* Prefab creation
+
+3. After script generation:
+
+* Attach `QS_Shape` to each prefab.
+* Fill in type/score/danger fields in Inspector manually, as per this guide.
+
+This keeps the branch’s scope tight and minimizes chances of Codex accidentally rewriting existing systems.
+
+---
+
+## BRANCH 8 SUCCESS CHECKLIST
+
+* [ ] Folders `Art/Shapes`, `Prefabs/Shapes`, `Scripts/Gameplay` contain the expected assets/files.
+* [ ] Tags: `QS_Shape` created and assigned to all shape prefabs.
+* [ ] Layers: `QS_Shape` physics layer exists; shape prefabs use it; Sorting Layer `Shapes` used for SpriteRenderers.
+* [ ] Each prefab has:
+
+  * SpriteRenderer (neon look, correct sorting layer)
+  * Kinematic Rigidbody2D (no gravity)
+  * Correct Collider2D in trigger mode
+  * `QS_Shape` script with type/score/danger fields set.
+* [ ] Shapes placed in QS_Main look correct in 1080×1920 Game view and fit within playfield bounds (lanes, world width).
+* [ ] No Console errors in play mode; shapes are stationary until Branch 9 implements motion/spawning.
+
+END OF BRANCH 8 GUIDE
+
+
+BRANCH 9 – SHAPE SPAWNER (QS_ShapeSpawner + SHAPE MOTION V1)
+
+---
+
+### 0. Context
+
+Branches 1–8 gave us:
+
+* Clean 1080×1920, URP, scenes, world bounds, and `QS_PlayfieldConfig` (spawn/danger/kill lines, lanes). 
+* Input → slice line → SliceData pipeline (Branches 5–7). 
+* Three solid shape prefabs (circle / square / triangle) with colliders, Rigidbody2D, tags/layers, base data via `QS_Shape`. 
+
+Now we need a **basic but rock-solid stream of shapes falling down lanes**.
+
+Branch entry from master list:
+“Branch 9 – Shape Spawner: QS_ShapeSpawner: spawns shapes at top of screen in lanes. Parameters: spawn interval, speed, lanes used. Basic random stream: shapes move down and despawn past a kill line.” 
+
+---
+
+## 1. High-level responsibilities
+
+This branch must give you:
+
+1. A **QS_ShapeSpawner** component that:
+
+   * Lives in `QS_Main`.
+   * Knows where the spawn line and kill line are from `QS_PlayfieldConfig`.
+   * Spawns shapes along lanes at configurable intervals and speeds.
+   * Keeps a list/count of active shapes.
+
+2. A **QS_ShapeMotion** component on each shape that:
+
+   * Receives “move down at X units/sec” from the spawner.
+   * Moves the shape steadily from spawn line toward danger/kill lines.
+   * Reports when it crosses danger and when it passes kill line (for later failure systems).
+
+3. A **clean architecture** so Branch 10 can swap out “Instantiate/Destroy” with pooling **without** rewriting core logic.
+
+We **do not** implement full difficulty curves or fairness yet; we just leave hook points that Branch 19 (Difficulty & Cycles) and the difficulty model file can plug into. 
+
+---
+
+## 2. Scene structure changes
+
+In `QS_Main` under `WorldRoot`, extend hierarchy:
+
+* `WorldRoot`
+
+  * `PlayAreaRoot`
+  * `BackgroundRoot`
+  * `SlicingRoot`
+  * `EffectsRoot`
+  * `DebugRoot`
+  * **`ShapesRoot`**  ← new parent for all runtime shape instances
+  * **`ShapeSpawnerRoot`**  ← empty GO that holds QS_ShapeSpawner
+
+Rules:
+
+* Every spawned shape instance is a child of `ShapesRoot`.
+* Only `ShapeSpawnerRoot` has the spawner component (no other random scripts spawning shapes).
+
+This makes it trivial for any GPT branch to find “where shapes come from” just by reading the .txt guide.
+
+---
+
+## 3. New scripts & where they live
+
+Create two main MonoBehaviours plus one small data helper:
+
+1. `QS_ShapeSpawner`
+
+   * Folder: `Assets/QuantumSlice/Scripts/Gameplay/`
+   * Attached to: `ShapeSpawnerRoot` in `QS_Main`.
+   * Namespace: same `QuantumSlice.Gameplay` family as the others.
+
+2. `QS_ShapeMotion`
+
+   * Folder: same Gameplay folder.
+   * Attached to: each shape prefab (`QS_Shape_Circle`, `QS_Shape_Square`, `QS_Shape_Triangle`).
+
+3. Optional data helper: `QS_ShapeSpawnSettings` (plain C# data class or ScriptableObject later), but for now it can just be a serializable struct inside QS_ShapeSpawner.
+
+Important rule: **QS_ShapeSpawner owns “when/where/how fast”; QS_ShapeMotion owns “per-frame movement + line crossing reporting.”**
+
+---
+
+## 4. QS_ShapeSpawner – responsibilities & fields
+
+### 4.1 Core job
+
+At runtime during the Playing state (later branch 16 will define states), spawner:
+
+* Tracks elapsed time.
+* Keeps a timer for “time since last spawn”.
+* When timer exceeds `currentSpawnInterval`, decides whether it’s safe to spawn:
+
+  * Checks active shape count against `maxActiveShapes`.
+  * In v1 we **don’t** implement full fairness deadline math yet, but we keep a hook for it.
+* Picks:
+
+  * Which shape prefab to use (circle/square/triangle).
+  * Which lane X to spawn in.
+  * What vertical speed to assign.
+
+Then:
+
+* Instantiates the prefab, parents it to `ShapesRoot`.
+* Positions it at:
+
+  * X = selected lane from `QS_PlayfieldConfig` lane array.
+  * Y = `spawnLineY` plus a small offset (e.g., +0.2) so it starts just above visible area.
+* Calls an initialization method on `QS_ShapeMotion` to set its downward speed and link it to the shared `QS_PlayfieldConfig`.
+
+### 4.2 Inspector parameters (v1)
+
+Exposed in the Inspector so you can tune:
+
+* References:
+
+  * `QS_PlayfieldConfig playfieldConfig` – drag from `PlayAreaRoot`.
+  * `Transform shapesRoot` – drag `ShapesRoot`.
+  * Array/list of `QS_Shape` or prefab references:
+
+    * `shapePrefabs` = [Circle, Square, Triangle].
+
+* Spawn timing:
+
+  * `spawnRateMin` and `spawnRateMax` in shapes/second (e.g., 1.5 to 3.0 for v1).
+
+    * Spawner internally converts to intervals: `interval = 1 / spawnRate`.
+  * Option for “use constant spawnRate” vs “use difficulty-driven rate later”.
+
+* Speed:
+
+  * `speedMin` and `speedMax` in world units per second (e.g., 3 to 5 early game, consistent with difficulty doc’s 3–11 range). 
+  * Later, Branch 19 will map difficulty scalar D into these.
+
+* Lanes:
+
+  * Booleans or an index list to indicate which lanes from `playfieldConfig.LaneX` are currently allowed.
+  * Example: early game use center + one side; later all three.
+
+* Capacity:
+
+  * `maxActiveShapes` (e.g., 6 for v1), matching the idea of `maxThreats(D)` but simpler. 
+
+* Debug:
+
+  * Toggle “Spawner Enabled” to let you disable spawning for tests.
+  * Optional seed for random generator so runs can be repeatable during debugging.
+
+### 4.3 Internal bookkeeping
+
+Spawner should maintain:
+
+* A list or simple count of currently active shapes (QS_ShapeMotion references).
+* A simple float accumulator for elapsed time since last spawn.
+
+No allocation per frame: avoid creating new lists each update; reuse.
+
+---
+
+## 5. QS_ShapeMotion – responsibilities & fields
+
+### 5.1 Job description
+
+Each shape instance:
+
+* Moves from its spawn Y towards kill line with a constant downward velocity.
+* Knows:
+
+  * Its vertical speed (units/sec).
+  * The danger line and kill line from `QS_PlayfieldConfig`.
+* Reports:
+
+  * When it crosses the danger line (for later “leak” tracking).
+  * When it passes the kill line (so it can be despawned by itself or by the spawner).
+
+It **must not** contain any spawn logic or difficulty logic; only per-instance motion and line-crossing detection.
+
+### 5.2 Fields (Inspector + runtime)
+
+Per instance:
+
+* `float verticalSpeed` – set by the spawner when spawned.
+* `QS_PlayfieldConfig playfieldConfig` – reference to read `DangerLineY` and `KillLineY`.
+* `QS_Shape shapeData` – reference to the attached QS_Shape (data like isThreat).
+* A small internal flag to ensure we only fire the “passed danger line” event once.
+
+### 5.3 Behaviour expectations
+
+On every frame (or in FixedUpdate if you prefer):
+
+* New Y = old Y minus verticalSpeed × deltaTime (frame-rate-independent).
+* If the shape’s center passes `dangerLineY` for the first time:
+
+  * Mark internal flag so it doesn’t repeat.
+  * Inform some central system (for now, maybe just log; later Branch 18 will subscribe to this).
+* If it passes `killLineY`:
+
+  * Notify QS_ShapeSpawner or directly destroy itself (in v1).
+  * Later, Branch 10 will turn this into “return to pool instead of Destroy”.
+
+All movement is **manual transform translation**; we’re not using gravity for these shapes in v1, we only use Rigidbody2D for triggers and future collisions.
+
+---
+
+## 6. Simple random spawn logic (v1)
+
+We deliberately keep spawn logic straightforward here:
+
+1. Each update while spawner is enabled and game is “Playing” (later branch):
+
+   * Add deltaTime to `timeSinceLastSpawn`.
+
+2. When `timeSinceLastSpawn ≥ currentSpawnInterval`:
+
+   * Reset `timeSinceLastSpawn -= currentSpawnInterval`.
+   * If activeShapes ≥ `maxActiveShapes`, **skip** spawn this frame (try next frame).
+
+3. When allowed to spawn:
+
+   * Pick a random shape index from `shapePrefabs`.
+   * Pick a random lane from the allowed lane list.
+   * Pick a random speed between `speedMin` and `speedMax`.
+   * Spawn and initialize as described above.
+
+We keep a comment in the guide that this “v1” spawn interval should be **safe** relative to human action time:
+
+* Difficulty doc uses minimum action window ≈ 0.55 seconds per decisive slice. 
+* So in early game, set `spawnRateMax` such that interval never goes below ~0.6 sec (spawnRateMax around 1.5–1.7 shapes/sec) until we have fairness logic.
+
+Later, a dedicated branch (Difficulty / Patterns) will replace “simple random every interval” with “pattern-based spawns + fairness constraints that inspect deadlines”. 
+
+---
+
+## 7. Hooks for future difficulty system
+
+To stay aligned with the difficulty model v1, we add clear extension points without implementing them yet:
+
+* QS_ShapeSpawner:
+
+  * Has a method that computes current spawnRate and speedRange based on “effective difficulty D” when Branch 19 exists.
+  * For now, it can just return constants and log “TODO: hook into difficulty”.
+
+* QS_ShapeMotion:
+
+  * Emits a simple event or calls back to a “LeakTracker” interface when crossing danger line.
+  * Branch 18 (Failure Conditions) will create a component implementing that.
+
+* Spawner:
+
+  * In addition to `maxActiveShapes`, it already has the concept of counting active shapes – this will later become a real concurrency limit matching `maxThreats(D)`. 
+
+Document in the .txt that other branches must **use these hooks** instead of rewriting their own spawn logic.
+
+---
+
+## 8. Manual testing procedure
+
+Once Codex has implemented QS_ShapeSpawner and QS_ShapeMotion to match this guide, you test:
+
+1. Set QS_Main as the target in your Bootstrap → Menu → Main chain.
+
+2. In `QS_Main`:
+
+   * Ensure `PlayAreaRoot` has `QS_PlayfieldConfig` configured as before (spawn=7, danger=-5, kill=-6). 
+   * Create `ShapesRoot` and `ShapeSpawnerRoot` as described.
+   * Add QS_ShapeSpawner to `ShapeSpawnerRoot`, wire references:
+
+     * `playfieldConfig` → PlayAreaRoot.
+     * `shapesRoot` → ShapesRoot.
+     * Prefabs list → the three shape prefabs.
+   * Check each prefab has QS_ShapeMotion attached.
+
+3. Press Play:
+
+   * Shapes appear just above the top of the visible area, then fall down in lanes.
+   * They move at visually consistent speeds, regardless of frame rate.
+   * They vanish once they pass below the kill line (even if you can’t see it).
+   * No console errors.
+
+4. Debug extras:
+
+   * Temporarily set spawnRate and speed high to stress test.
+   * Watch frame-time and allocations (Profiler) to verify there are no obvious per-frame allocations in the spawner logic (pooling will further improve this in Branch 10).
+
+---
+
+## 9. How to use Codex for this branch (safely)
+
+When you bring in Codex:
+
+1. First, create **empty scripts** (`QS_ShapeSpawner`, `QS_ShapeMotion`) by hand so filenames/namespaces are exactly as you want.
+
+2. Then, for each script:
+
+   * Paste the entire file into Codex prompt.
+   * Paste the **relevant sections** of this Branch 9 guide (don’t dump everything, just the parts about that script).
+   * Explicitly instruct:
+
+     * “Add fields and methods so this script matches the behavior described; do not touch other scripts; do not create new scenes; do not change existing classes.”
+
+3. For prefab updates:
+
+   * You manually attach QS_ShapeMotion to the three prefabs and wire references via Inspector.
+   * Codex never edits prefab field values; it only defines serialized fields.
+
+4. After each generation:
+
+   * Rebuild in Unity.
+   * Fix any compile issues manually or by giving Codex the exact error and asking for minimal fixes.
+
+That’s how we keep Codex from going off and rewriting random systems like happened in Swing.
+
+---
+
+## 10. BRANCH 9 SUCCESS CHECKLIST
+
+You should tick these off in your Guide.txt:
+
+* [ ] `ShapesRoot` and `ShapeSpawnerRoot` exist under `WorldRoot` in QS_Main.
+* [ ] `QS_ShapeSpawner` is attached to `ShapeSpawnerRoot` and has:
+
+  * Playfield config reference.
+  * ShapesRoot reference.
+  * Three shape prefabs assigned.
+  * SpawnRate and Speed ranges set to sane early-game values.
+  * MaxActiveShapes set (e.g., 6).
+* [ ] Each shape prefab:
+
+  * Still has QS_Shape + collider + rigidbody + correct tags/layers.
+  * Now also has QS_ShapeMotion set up with reference placeholders.
+* [ ] In play mode:
+
+  * Shapes spawn periodically at the spawn line, in lanes.
+  * They move straight downward with frame-rate-independent motion.
+  * They despawn past the kill line.
+  * No flicker, no physics explosions, no console spam.
+* [ ] Internally, spawner maintains an active count and respects maxActiveShapes.
+* [ ] Comments or docstrings clearly mark the hook points where the difficulty system, fairness checks, and pooling will plug in later.
+
+When this checklist is true, Branch 9 is done and Branch 10 (Pooling) can safely assume “we have a stable but Instantiate/Destroy-based spawner” to refactor.
+
+

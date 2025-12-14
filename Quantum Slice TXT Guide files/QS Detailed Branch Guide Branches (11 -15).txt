@@ -1,0 +1,1957 @@
+BRANCH 11 – SLICE–SHAPE INTERSECTION DETECTION
+(raw “hits”, no cutting yet)
+
+---
+
+### 0. Context
+
+We already have:
+
+* Clean 1080×1920 world, playfield config (lanes, spawn/danger/kill lines). 
+* Input → Slice pipeline:
+
+  * `QS_InputRouter` → `QS_SliceManager` → `SliceData` with ordered samples + bounds. 
+* Shapes & motion:
+
+  * `QS_Shape` (data), `QS_ShapeMotion` (downward movement, danger/kill line crossing), `QS_ShapeSpawner` + pooling. 
+
+Branch 11 (from QS_Branches):
+“Take slice point list, test against active shapes. For now: mark shapes as ‘hit’ and highlight them (color flash). No cutting, no portals yet — just robust detection.” 
+
+Goal: **robust, cheap, deterministic detection** that a slice path intersected a shape.
+
+No scoring, no portals, no “cut quality” yet – Branch 12 will define that.
+
+---
+
+## 1. Data & responsibilities recap
+
+**Slice side**
+
+* `SliceData` (Branch 7) contains:
+
+  * `List<SliceSample> samples` (world positions, ordered).
+  * `Bounds` / min–max box.
+  * `totalLength`, timing, pointerId, isValid. 
+
+**Shape side**
+
+* `QS_Shape` on each prefab:
+
+  * Type (Circle/Square/Triangle).
+  * Base score, `isThreat`, maybe radius/size. 
+* `QS_ShapeMotion`:
+
+  * Knows its Transform, vertical speed, `playfieldConfig` (danger/kill lines).
+* `QS_ShapeSpawner`:
+
+  * Maintains list of active shapes (needed for intersection).
+
+**Branch 11 new piece**
+
+* A central **intersection system** that:
+
+  * Gets **completed slices** from `QS_SliceManager`.
+  * Queries **active shapes** from spawner/registry.
+  * Runs geo tests and emits **HitEvent**s.
+  * Triggers simple **visual highlight** on hit shapes.
+
+---
+
+## 2. New system: QS_IntersectionSystem
+
+### 2.1 Where it lives
+
+In `QS_Main`, under `WorldRoot` create:
+
+* `InteractionRoot`
+
+  * Component: `QS_IntersectionSystem`
+
+This keeps “slice→shape interaction” clearly separated from input, spawning, gameplay loops.
+
+### 2.2 Script placement
+
+* File: `Assets/QuantumSlice/Scripts/Gameplay/QS_IntersectionSystem.cs`
+* Namespace: `QuantumSlice.Gameplay`
+
+### 2.3 References (Inspector)
+
+`QS_IntersectionSystem` must reference:
+
+* `QS_SliceManager sliceManager` – to get SliceData when a slice finishes.
+* `QS_ShapeSpawner shapeSpawner` (or `IShapeRegistry`) – to enumerate active shapes.
+* (Optional) `QS_PlayfieldConfig playfieldConfig` – for bounds, if we want to skip shapes outside slice vertical band.
+* Visual feedback helper (optional separate script, see section 6).
+
+---
+
+## 3. Intersection strategy (high-level)
+
+We want:
+
+* Minimal math per frame.
+* No dynamic allocations in the hot path.
+* Stable behavior even at max difficulty (`maxThreats(D) ≈ 14`). 
+
+Design choices:
+
+1. **Detect on slice end (v1)**
+
+   * When player lifts finger and `SliceManager` finalizes a slice, it fires an event:
+
+     * `OnSliceCompleted(SliceData slice)`.
+   * Intersection is processed once per slice, not every frame.
+   * This is enough for v1 and matches “decisive action” model (one slice ≈ one decision). 
+
+2. **Approximate shapes as circles for intersection math (v1)**
+
+   * All shapes are roughly similar size (radius ~0.6 units). 
+   * Use **center + radius** approximation:
+
+     * Circle => exact.
+     * Square/Triangle => slightly conservative (we may detect hits a bit early near corners; acceptable for now).
+   * This keeps intersection math “line segment vs circle”, cheap and well understood.
+
+3. **Broad-phase → Narrow-phase**
+
+   * Broad-phase: use **slice bounds vs shape bounds** to skip obviously far shapes.
+   * Narrow-phase: for candidate shapes, test each line segment of the slice polyline against that shape’s bounding circle.
+
+4. **Multiple hits allowed**
+
+   * A single slice may intersect multiple shapes; we should detect **all** of them in v1.
+
+---
+
+## 4. Data structures for intersection
+
+### 4.1 Per-shape intersection info
+
+To avoid calling into colliders every time, each active shape should expose:
+
+* `Vector2 center` – `transform.position`.
+* `float hitRadius` – precomputed from collider/visual:
+
+  * For circle: collider radius.
+  * For square/triangle: half diag / 2 or simply `0.7 * spriteWidth` tuned in inspector.
+
+Add to `QS_Shape`:
+
+* Serialized `float visualRadius` (editor-tuned).
+* Public getter `HitRadius` (can be `visualRadius`).
+
+Spawner or `QS_ShapeMotion` can provide center; intersection system doesn’t need to know about rigidbodies.
+
+### 4.2 HitEvent data model
+
+Create a non-MonoBehaviour data class/struct `HitEvent` (new file `QS_HitEvent.cs`):
+
+Fields:
+
+* Reference to `QS_Shape` hitShape.
+* Reference to `SliceData` sourceSlice (or a sliceId if you prefer).
+* World position of **approximate impact point** (closest point on segment).
+* Time of hit (approx, e.g., slice.endTime).
+* Optional: index of segment that hit, for debugging.
+
+This is the “raw detection output” that later branches (CutEvents, scoring, VFX) consume.
+
+Important: Branch 11 **only** creates HitEvents; Branch 12 will build CutEvents on top of them. 
+
+---
+
+## 5. Algorithm: polyline vs circle
+
+For each finished slice:
+
+1. Early out: if `slice.isValid == false`, skip.
+
+2. Let `sliceBounds` = axis-aligned bounding box from SliceData (already tracked in Branch 7).
+
+3. For each active shape:
+
+   * Let `shapeCenter`, `shapeRadius`.
+   * If `shapeCenter` is outside `sliceBounds` expanded by `shapeRadius`:
+
+     * Skip (no way they intersect).
+   * Else → narrow phase.
+
+4. Narrow phase (segment loop):
+
+   * For i from 0 to `samples.Count - 2`:
+
+     * `P0` = samples[i].worldPos
+     * `P1` = samples[i+1].worldPos
+
+   * Compute minimal distance from segment `P0→P1` to `shapeCenter`.
+
+   * If distance ≤ `shapeRadius`:
+
+     * We consider this a **hit**.
+     * Optionally compute the closest point on the segment to use as impact position.
+     * Create `HitEvent` and add to a reusable list.
+     * Break for this shape (we don’t need multiple hits per shape per slice in v1).
+
+Complexity:
+
+* Max ~128 samples per slice, ~14 shapes → ~1800 distance checks worst case; trivial on device.
+
+Distance-from-segment rule (conceptual):
+
+* Project vector `center - P0` onto segment direction, clamp 0..1, compute closest point & distance.
+* No need to include explicit math in guide; Codex can implement standard “distance from point to segment” logic.
+
+---
+
+## 6. QS_IntersectionSystem behavior
+
+### 6.1 Subscription
+
+On Awake/OnEnable:
+
+* Subscribe to `sliceManager.OnSliceCompleted += HandleSliceCompleted`.
+* Keep a reusable `List<HitEvent>` as internal buffer to avoid allocations.
+
+### 6.2 HandleSliceCompleted
+
+When called with a `SliceData`:
+
+1. Clear internal `hitBuffer`.
+
+2. Query `shapeSpawner` / shape registry for the current list of active `QS_Shape` instances (or a list of `QS_ShapeMotion` from which you can access `QS_Shape` and center).
+
+3. For each shape:
+
+   * Skip if shape is not hittable (e.g., `isThreat == false` or flagged as already destroyed).
+   * Run broad-phase and narrow-phase intersection as described.
+
+4. For each hit found:
+
+   * Add to `hitBuffer`.
+   * Trigger **visual feedback** on that shape (section 7).
+   * Optionally log a debug message including:
+
+     * Shape type
+     * Impact position
+     * Slice length
+
+5. After processing all shapes, if any hits:
+
+   * Fire an event:
+
+     * `OnHitsResolved(SliceData slice, IReadOnlyList<HitEvent> hits)`
+   * This event will be consumed by:
+
+     * Branch 12 (turning some hits into CutEvents). 
+     * Branch 17 (Scoring/Combo). 
+     * Branch 19 (difficulty metrics – hitRate etc.). 
+
+If no hits, still useful to notify metrics system later (missed slice).
+
+---
+
+## 7. Visual hit feedback (v1)
+
+Goal from Branch 11: “mark shapes as ‘hit’ and highlight them (color flash).” 
+
+We keep it **simple but inspectable**:
+
+### 7.1 QS_ShapeHighlight (new component)
+
+Attach `QS_ShapeHighlight` to each shape prefab alongside `SpriteRenderer` and `QS_Shape`.
+
+Responsibilities:
+
+* Maintain reference to SpriteRenderer and its **base color / material**.
+* Method `PlayHitFlash()`:
+
+  * For example:
+
+    * Immediately change color to white or HDR color.
+    * Over 0.15–0.25 seconds, lerp back to original color.
+* This can be done via coroutine or manual tick on Update with an internal “flash timer”.
+
+No particle systems yet; VFX branch (23) will build fancier things. 
+
+### 7.2 Integration
+
+When `QS_IntersectionSystem` detects a hit on shape S:
+
+* Get `QS_ShapeHighlight` from same GameObject.
+* Call `PlayHitFlash()`.
+* Optionally:
+
+  * Add a small “hit marker” gizmo or debug line in `OnDrawGizmosSelected`.
+
+---
+
+## 8. Precision vs leniency (design choice)
+
+Even with circle approximations, we should define **tuning levers**:
+
+* Per-shape “hit radius scale”:
+
+  * For each shape type, multiply `visualRadius` by a factor:
+
+    * Aggressive design: 0.9 (tight).
+    * Forgiving design: 1.1–1.2 (slightly easier to hit).
+
+Document these in `QS_Shape`:
+
+* `hitRadiusMultiplier` per prefab (serialized), default 1.0.
+
+This matters for **flow**: detection that’s too strict will feel unfair; slightly forgiving hit boxes help maintain perceived responsiveness, consistent with flow theory in difficulty doc. 
+
+---
+
+## 9. Metrics hooks (for future DDA)
+
+We won’t implement DDA here, but Branch 11 should expose data needed later:
+
+* Per slice:
+
+  * `hitCount` (# of HitEvents)
+  * `uniqueShapesHit`
+  * `sliceLength`
+  * `sliceDuration`
+
+`QS_IntersectionSystem` (or a light `QS_InteractionMetrics` next branch) can accumulate:
+
+* `totalSlices`, `slicesWithHit`, `totalHits`, etc.
+
+These feed directly into `hitRate`, `avgChainLength` used in Difficulty Model v1’s DDA equation. 
+
+For now, just document that **some consumer** will subscribe to `OnHitsResolved` and compute these numbers; Branch 11 shouldn’t know about difficulty.
+
+---
+
+## 10. Manual test plan
+
+After Codex implements `QS_IntersectionSystem`, `QS_HitEvent`, and `QS_ShapeHighlight`:
+
+1. In QS_Main, set spawner to spawn slowly (1–2 shapes/sec, moderate speed).
+
+2. Enter Play and draw slices:
+
+   * Horizontal, diagonal, vertical slices across falling shapes.
+   * Very short slices near shapes → confirm whether they count (tune min slice length in SliceData if needed).
+   * Long sweeps that cross multiple lanes and multiple shapes.
+
+3. Expected behavior:
+
+   * Whenever the drawn slice visually passes through a shape, that shape flashes.
+   * Shapes not touched should not flash.
+   * A single slice can flash multiple shapes if it truly crosses them.
+   * No huge frame spikes when many shapes exist: intersection remains cheap.
+
+4. Edge cases:
+
+   * Slice that just grazes the corner of a square/triangle:
+
+     * Decide design: do we treat these as hits? If yes, set hitRadiusMultiplier slightly > 1.
+   * Slice that starts/ends exactly on a shape center:
+
+     * Should count as hit (segment test still sees it).
+
+5. Debug:
+
+   * Optionally draw slice bounds and shape bounds in Scene view to verify broad-phase.
+
+---
+
+## 11. Using Codex for this branch (step-by-step)
+
+To keep things safe and scoped:
+
+1. **Create QS_HitEvent.cs**
+
+   * Plain data class/struct with fields described in Section 4.2.
+   * No MonoBehaviour, no logic beyond maybe a constructor.
+
+2. **Add event to QS_SliceManager**
+
+   * In existing file, add a `public event` like `OnSliceCompleted`.
+   * Ensure this is invoked once whenever a slice ends, passing the final `SliceData`.
+
+3. **Implement QS_IntersectionSystem.cs**
+
+   * Start with empty class + references:
+
+     * sliceManager, shapeSpawner.
+   * Ask Codex to:
+
+     * Subscribe to `OnSliceCompleted`.
+     * Implement broad-phase + narrow-phase intersection (point-to-segment distance) with zero allocations in `HandleSliceCompleted`.
+     * Build and reuse an internal `List<HitEvent>` buffer.
+     * Invoke a `OnHitsResolved` event after each processed slice.
+
+4. **Implement QS_ShapeHighlight.cs**
+
+   * Small MonoBehaviour; stores SpriteRenderer and base color; `PlayHitFlash()`.
+
+5. **Wire in scene**
+
+   * Attach QS_IntersectionSystem to `InteractionRoot`, set references to existing components.
+   * Attach QS_ShapeHighlight to each shape prefab.
+
+6. **Iterate**
+
+   * If something feels off (too many or too few hits), adjust:
+
+     * `visualRadius` and/or `hitRadiusMultiplier` per shape.
+     * Minimum valid slice length in SliceData.
+
+---
+
+## 12. BRANCH 11 SUCCESS CHECKLIST
+
+* [ ] `InteractionRoot` GameObject exists in `QS_Main` with `QS_IntersectionSystem` attached.
+* [ ] `QS_IntersectionSystem` has references to:
+
+  * `QS_SliceManager`
+  * `QS_ShapeSpawner` (or shape registry)
+* [ ] `QS_HitEvent` data type exists and is used as the standard “raw hit” representation.
+* [ ] `QS_SliceManager` raises `OnSliceCompleted(SliceData)` on each finished slice.
+* [ ] `QS_IntersectionSystem`:
+
+  * Receives completed slices.
+  * Broad-phase filters shapes using slice bounds + hit radius.
+  * Narrow-phase uses polyline vs circle tests.
+  * Produces a list of HitEvents per slice and fires `OnHitsResolved`.
+* [ ] All shape prefabs have `QS_ShapeHighlight` and flash correctly on hits.
+* [ ] In playtests, slices that visually pass through shapes reliably trigger hit flashes; misses don’t.
+* [ ] No noticeable frame spikes or GC allocations when slicing through many shapes.
+
+When all boxes are checked, Branch 11 is complete and Branch 12 can define **CutEvents**, thresholds (min length, angle, speed), and energy values on top of this hit detection layer.
+
+BRANCH 12 – DEFINING CUT EVENTS
+(“this was just a hit” → “this was a real cut with energy”)
+
+---
+
+### 0. Context
+
+We already have:
+
+* **Slice pipeline**: `QS_InputRouter` → `QS_SliceManager` → `SliceData` (ordered world-space samples, length, duration, bounds, validity flags). 
+* **Intersection layer** (Branch 11): `QS_IntersectionSystem` takes completed `SliceData`, checks against active shapes, and produces `HitEvent`s (shape + impact point + basic info), plus a visual flash on hit shapes. 
+
+Branch 12 from the master list:
+“Decide what a ‘cut’ is (min length, angle, speed). Emit a CutEvent object containing shape reference, slice direction, energy. Log + simple debug gizmos showing the cut.” 
+
+Now we turn **raw hits** into **semantic cuts** with a normalized “energy” value that later powers portals, scoring, and combos.
+
+---
+
+## 1. Responsibilities of this branch
+
+This branch must introduce:
+
+1. A clear **definition of a cut** vs. a mere hit:
+
+   * Uses length, speed, center-ness, and angle filters.
+2. A standard **CutEvent** data object with:
+
+   * Shape reference, slice reference, direction vector, impact point, energy (0..1), quality tier.
+3. A **CutResolver** system that:
+
+   * Subscribes to `IntersectionSystem.OnHitsResolved`.
+   * For each `HitEvent`, decides whether it becomes a `CutEvent`.
+   * Fires `OnCutResolved` events that later branches consume (portals, scoring, etc.).
+4. **Debug tools**:
+
+   * Logs + gizmos/lines showing where and how the cut happened.
+
+No destruction, no portals yet. We only classify and quantify cuts.
+
+---
+
+## 2. New system: QS_CutResolver
+
+### 2.1 Where it lives
+
+In `QS_Main` under `WorldRoot`, extend:
+
+* `WorldRoot`
+
+  * `InteractionRoot`
+
+    * `QS_IntersectionSystem`
+    * **`QS_CutResolver`** ← NEW
+
+So future branches can see the whole interaction stack in one place.
+
+### 2.2 Inputs & outputs
+
+**Inputs**:
+
+* `SliceData` and list of `HitEvent`s via `IntersectionSystem.OnHitsResolved(slice, hits)`.
+
+**Outputs**:
+
+* For each qualifying hit → **`CutEvent`**.
+* Event: `OnCutsResolved(SliceData slice, IReadOnlyList<CutEvent> cuts)`.
+
+Later, Branch 14 (portals) and Branch 17 (scoring/combo) will subscribe to `OnCutsResolved` instead of raw hits. 
+
+---
+
+## 3. CutEvent data model (conceptual)
+
+Create a non-MonoBehaviour data type `CutEvent` (own file):
+
+Each `CutEvent` represents “this slice decisively cut this shape” and contains:
+
+* **Shape & slice references**
+
+  * `QS_Shape shape`
+  * Optional `QS_ShapeMotion` if needed
+  * `SliceData slice`
+* **Geometry**
+
+  * `Vector2 impactPoint` – from `HitEvent`.
+  * `Vector2 sliceDirection` – unit vector approximating direction of the slice at impact.
+* **Metrics**
+
+  * `float length` – total slice length.
+  * `float duration` – slice time (end – start).
+  * `float avgSpeed` – `length / duration`.
+  * `float centerOffset` – distance from impactPoint to shape center.
+  * `float energy` – normalized 0..1 cut strength.
+  * `CutQuality quality` – enum: Weak, Normal, Strong, Perfect.
+
+This is **the canonical payload** for “cut” used everywhere else.
+
+---
+
+## 4. Deciding when a hit becomes a cut
+
+We promote a `HitEvent` → `CutEvent` only if all of these are satisfied:
+
+### 4.1 Minimum slice length
+
+We don’t want micro-flicks to count.
+
+* Let `L_total` = slice total length (from `SliceData`).
+* Design constants (can be tweaked in Inspector or config):
+
+  * `L_min` ≈ **0.8 units** (roughly one shape diameter + a bit).
+  * `L_max` ≈ **3.5 units** (something like 1/3–1/2 of screen height).
+
+Rule:
+
+* If `L_total < L_min` → **no cut** (hit only).
+
+### 4.2 Minimum speed / decisiveness
+
+Fast confident slices feel better than slow drags.
+
+* `T = slice duration` (endTime – startTime).
+* `avgSpeed = L_total / T`.
+
+Design constants:
+
+* `V_min` ≈ **2.5 units/sec** early game, up to **4.0** late game (can later map from difficulty scalar D). 
+
+Rule:
+
+* If `avgSpeed < V_min` → **no cut** (treat as “drag” not “slice”).
+
+### 4.3 Center-ness (avoid pure grazes counting as full cuts)
+
+We want slices that actually cross the **core** of the shape to be more valuable.
+
+* `d = distance(impactPoint, shapeCenter)`.
+* `r = shape.HitRadius` (from Branch 11 setup).
+
+Define:
+
+* `centerFactor = 1 - clamp01(d / r)`:
+
+  * `d = 0` (through center) → 1.0
+  * `d = r` (edge) → 0.0
+
+Design rule:
+
+* If `centerFactor < 0.25` (very edge-graze), we still *allow* a cut, but energy will be weak (see Section 5); **no hard reject** unless playtests show it feels wrong.
+
+### 4.4 Angle (direction vs falling shapes)
+
+Shapes fall mostly down; visually satisfying cuts tend to be **diagonal/horizontal** relative to downward motion, not perfectly vertical.
+
+* Let `v_slice` be direction of slice at impact (see 4.5).
+* Compute angle between `v_slice` and `Vector2.down` (or up):
+
+  * If angle ~0° → slice is aligned with fall (weak visual).
+  * ~90° → slice crosses path (strong).
+
+Define:
+
+* `angleFactor = |sin(angle)|`:
+
+  * Near parallel (0° / 180°) → 0.0
+  * Near perpendicular (90°) → 1.0
+
+We **don’t** hard-reject vertical slices, we just give them lower energy. This respects flow: you don’t surprise-kill valid slices, you just reward better ones more.
+
+### 4.5 Computing slice direction at impact
+
+For each `HitEvent`, we know which segment intersected (or at least which sample index is closest). QS_IntersectionSystem should expose enough info (e.g., segment index). Branch 12 asks Codex to:
+
+* Take sample `i` at/near hit.
+* Look at neighbors:
+
+  * `P_prev = samples[i-1]` (clamped to 0).
+  * `P_next = samples[i+1]` (clamped to last).
+* `v_slice = normalized(P_next - P_prev)`.
+
+That’s the approximate local slice direction at impact.
+
+If there’s no neighbor (slice only has 2 points), just use `P1 - P0`.
+
+---
+
+## 5. Cut energy formula
+
+We compress all factors into a single **energy ∈ [0, 1]**.
+
+### 5.1 Normalized factors
+
+Compute:
+
+* Length factor:
+
+  * `fL = clamp01((L_total - L_min) / (L_max - L_min))`
+* Speed factor:
+
+  * Map `avgSpeed` between `V_min` and some `V_max` (e.g., 6.0 units/sec) to 0..1.
+* Center factor:
+
+  * `fC = centerFactor` from 4.3.
+* Angle factor:
+
+  * `fA = angleFactor` from 4.4.
+
+### 5.2 Weighted blend
+
+Pick simple weights that you can tune later:
+
+* `wL = 0.3` (length)
+* `wS = 0.3` (speed)
+* `wC = 0.2` (center)
+* `wA = 0.2` (angle)
+
+Energy:
+
+* `energy = clamp01(wL*fL + wS*fS + wC*fC + wA*fA)`
+
+Interpretation:
+
+* Short-but-fast center cut still scores decently.
+* Long, slow, edge graze: low energy.
+* Perfect diagonal swipe through center: near 1.0.
+
+### 5.3 Quality tiers
+
+Map energy → enum:
+
+* `0.00 – 0.35` → **Weak**
+* `0.35 – 0.70` → **Normal**
+* `0.70 – 0.90` → **Strong**
+* `0.90 – 1.00` → **Perfect**
+
+Later branches use:
+
+* Branch 14 – portals:
+
+  * Weak/Normal: maybe 0–1 portal.
+  * Strong: guaranteed portal.
+  * Perfect: portal + bonus (e.g., extra lifetime or dual portals).
+* Branch 17 – scoring:
+
+  * Base score × quality multiplier.
+
+---
+
+## 6. Life cycle of a cut (per slice)
+
+When `QS_IntersectionSystem` fires `OnHitsResolved(slice, hits)`:
+
+1. `QS_CutResolver` clears an internal `cutBuffer` (reused list).
+
+2. If `slice.isValid == false` → early out (no cuts).
+
+3. Compute **slice-wide** metrics once:
+
+   * Length, duration, avgSpeed, global direction hints if needed.
+
+4. For each `HitEvent` in `hits`:
+
+   * Check basic filters:
+
+     * `L_total ≥ L_min`
+     * `avgSpeed ≥ V_min`
+   * Compute:
+
+     * Impact direction (v_slice).
+     * Center and angle factors.
+     * Combined energy + quality.
+   * If energy > 0 (and `L_total` / `avgSpeed` thresholds pass):
+
+     * Create `CutEvent` and push into `cutBuffer`.
+
+5. When done:
+
+   * If `cutBuffer` is empty:
+
+     * Optionally notify metrics of “hit but no valid cut” or just do nothing.
+   * If not empty:
+
+     * Fire `OnCutsResolved(slice, cutBuffer)` for downstream systems.
+
+**Important:** Branch 12 does **not** kill shapes or spawn portals. It only sets up the cut semantics and energy, leaving physical consequences to later branches.
+
+---
+
+## 7. Debug logging & gizmos
+
+Branch spec asks for logging + gizmos. 
+
+Add to `QS_CutResolver` (or a small helper):
+
+* **Logs** (editor-only / debug flag):
+
+  * On each `CutEvent`, log: shape type, energy (0–1), quality, length, speed.
+
+* **Gizmos** (Scene view):
+
+  * Draw a short line at `impactPoint` in the `sliceDirection`, length scaled by energy:
+
+    * Weak → short faint line.
+    * Strong/Perfect → longer, brighter line.
+  * Optionally draw a line from `shapeCenter` to `impactPoint` color-coded by `centerFactor`.
+
+These give you immediate visual confirmation that the math matches what your eyes expect.
+
+---
+
+## 8. Difficulty & fairness alignment
+
+Difficulty model v1 defines how spawn rate, speed, tolerance, and portal chaos ramp over time using a scalar D(t). 
+
+Branch 12 should:
+
+* Keep thresholds (`L_min`, `V_min`, `L_max`, `V_max`) **configurable**, not hard-coded.
+* Optionally provide a simple function `AdjustCutThresholds(D)` later, but **do not** implement DDA here.
+* Ensure fairness:
+
+  * Don’t suddenly start rejecting slices that used to count; only adjust energy weights gently with difficulty.
+
+---
+
+## 9. How Codex should implement this (safe prompts)
+
+When you use Codex:
+
+1. Create empty `QS_CutResolver.cs` and `CutEvent.cs` files with namespaces only.
+2. Paste:
+
+   * Current `QS_IntersectionSystem` (so it sees `OnHitsResolved`).
+   * Skeleton of `CutEvent`.
+   * The **relevant sections** of this Branch 12 doc (4–7).
+3. Explicitly instruct:
+
+   * “Implement QS_CutResolver that subscribes to OnHitsResolved, computes energy using described factors, and emits OnCutsResolved with a reused list. No new allocations in Update; do not modify existing intersection logic or other systems.”
+4. After codegen:
+
+   * Wire `QS_CutResolver` in `QS_Main` under `InteractionRoot`.
+   * Run in editor, slice shapes, open Scene view to verify gizmos and logs.
+
+---
+
+## 10. BRANCH 12 SUCCESS CHECKLIST
+
+You can paste this at the end of `QS Branches.txt` under Branch 12’s detailed description:
+
+* [ ] `QS_CutResolver` component exists under `InteractionRoot` in QS_Main.
+* [ ] `QS_CutResolver` subscribes to `QS_IntersectionSystem.OnHitsResolved`.
+* [ ] `CutEvent` data type exists with: shape, slice, impactPoint, direction, length, duration, avgSpeed, energy, quality.
+* [ ] For valid slices (long/fast enough), hits are promoted to cuts with sensible energy.
+* [ ] Energy responds as expected when you change:
+
+  * Slice length.
+  * Speed.
+  * How close you cut to the shape center.
+  * Orientation vs falling direction.
+* [ ] Debug logs show per-cut energy and quality; gizmos visualize cut direction and center offset.
+* [ ] Later branches can treat `OnCutsResolved` as the single source of truth for “what the player just did”, without needing to re-interpret SliceData or HitEvents.
+
+Once every box is checked, cuts are **well-defined, quantified, and debuggable**, and Branch 13 can safely start turning those CutEvents into portal pairs.
+
+
+
+BRANCH 13 – BASIC PORTAL PAIR PREFABS
+(static entrance/exit, simple teleport, manual test only)
+
+---
+
+## 0. Context
+
+You already have, from Branches 1–12:
+
+* Full 1080×1920 URP portrait setup, world bounds, and clean scene hierarchy (`QS_Main` with `WorldRoot`, `PlayAreaRoot`, `ShapesRoot`, etc.). 
+* Input → Slice pipeline (`QS_InputRouter`, `QS_SliceManager`, `SliceData`) and neon line rendering. 
+* Shapes (`QS_Shape`, prefabs, motion) + pooled spawning (`QS_ShapeSpawner` + shape pool). 
+* Interaction stack:
+
+  * Branch 11: `QS_IntersectionSystem` → raw `HitEvent`s. 
+  * Branch 12: `QS_CutResolver` → `CutEvent`s with direction + energy (no portals yet). 
+
+Branch 13 high-level from the master doc:
+
+> “Create QS_Portal prefab (entrance/exit) with trigger collider and simple VFX. Manual test: when a shape enters entrance, it teleports to exit with given offset and velocity.” 
+
+This branch does **not** hook into cuts or difficulty yet. It just gives you rock-solid portal prefabs and a manual test scene setup.
+
+---
+
+## 1. Design goals for portals in Quantum Slice
+
+For v1 (this branch):
+
+* One **generic QS_Portal prefab** that can behave as either **entrance** or **exit**, configured via inspector.
+* Lightweight: trigger-based, no heavy logic, no allocations in Update.
+* Safe teleport: shapes preserve health, scoring state, and pooling; only position/velocity change.
+* Deterministic: same portal setup → same motion outcome, so later branches (chain rules, scoring, difficulty) can reason about it.
+* Fully testable without CutEvents: you can drop a pair into the scene and watch pooled shapes teleport around.
+
+Later branches will:
+
+* Spawn these prefabs dynamically from `CutEvent`s (Branch 14). 
+* Define chain logic, max teleports per shape, etc. (Branch 15). 
+* Integrate portal count/lifetime into difficulty (`portalLimit(D)`, “portal chaos”). 
+
+So Branch 13’s job is: **give them a perfect physical building block.**
+
+---
+
+## 2. Scene & folder layout
+
+### 2.1 Hierarchy additions (QS_Main)
+
+Under `WorldRoot` in `QS_Main`, add:
+
+* `PortalsRoot`
+
+  * Empty parent for all runtime portal instances (static for this branch).
+
+* Inside `PortalsRoot` for manual tests:
+
+  * `PortalPair_Test_01`
+
+    * `Portal_Entrance_01` (instance of QS_Portal prefab, mode=Entrance)
+    * `Portal_Exit_01` (instance of QS_Portal prefab, mode=Exit)
+
+Later, dynamic portals will also be parented under `PortalsRoot` so you can hide/show or cull them as a group.
+
+### 2.2 Asset folders
+
+Under your project root:
+
+* `Assets/QuantumSlice/Prefabs/Portals/QS_Portal.prefab`
+* (Optional) `Assets/QuantumSlice/Art/Portals/` – sprites, glow textures.
+* `Assets/QuantumSlice/Scripts/Portals/` – all portal-related scripts:
+
+  * `QS_Portal.cs` (core behavior)
+  * `QS_PortalLink.cs` or `QS_PortalPair.cs` (pair wiring / utility)
+  * `QS_PortalVFXStub.cs` (simple visual handling)
+  * (Later) `QS_PortalSpawner.cs` for Branch 14.
+
+This mirrors the clean separation in QS_Branches (portals in their own phase). 
+
+---
+
+## 3. QS_Portal prefab – structure and components
+
+### 3.1 GameObject structure
+
+Prefab `QS_Portal`:
+
+* Root: `QS_Portal` (Transform at local origin)
+
+  * `VisualRoot` (handles sprite/glow)
+  * `TriggerCollider2D` (CircleCollider2D or CapsuleCollider2D set to **Is Trigger**)
+  * Optional: `DirectionArrow` (tiny arrow showing “exit direction” for debugging)
+
+The root carries all scripts; children are visuals/trigger only.
+
+### 3.2 Layers, tags, collision
+
+* Layer: `"Portal"` (new) or reuse `"GameplayTriggers"` if you already have one.
+* Tag: optional (`"Portal"`), just keep it consistent.
+* Physics matrix: allow `"Portal"` to collide (as trigger) with your shapes’ collision layer (whatever `QS_Shape` uses) but avoid unnecessary interactions with UI or background.
+
+### 3.3 Core component: QS_Portal
+
+Design the `QS_Portal` component fields (no code yet, just inspector design):
+
+**Identity / mode**
+
+* `string portalId` – logical id or name (“TestPair_01_A” etc.).
+* `PortalMode mode` – enum { Entrance, Exit }.
+* `QS_Portal linkedPortal` – reference to its partner portal.
+
+**Teleport behavior**
+
+* `Vector2 exitOffsetLocal` – local-space offset from the exit portal origin where the teleported shape appears.
+* `bool orientToExitDirection` – if true, velocity is rotated to align with portal’s “forward” direction (e.g., up).
+* `bool preserveSpeedMagnitude` – if true, speed magnitude preserved; if false, use `exitSpeedMultiplier`.
+* `float exitSpeedMultiplier` – multiply incoming speed, default 1.0 (no change).
+
+**Safety / anti-loop**
+
+* `float reentryCooldown` – minimum seconds before the same shape can trigger another portal (e.g., 0.25–0.4s).
+* `int maxTeleportsPerShape` – soft cap for teleports per run, default small (e.g., 3–5), foundation for Branch 15’s chain limit. 
+
+**Debug**
+
+* `bool debugDrawGizmos` – draw entry/exit directions, last teleport path.
+* `Color gizmoColor` – simple color field.
+
+**Runtime state (not serialized)**
+
+* Cached references: `Collider2D`, `QS_PortalVFXStub`.
+* Possibly a small registry map between shapes and “last teleport time” (or delegate this to shape-side state, see Section 4.3).
+
+---
+
+## 4. Teleport pipeline (logic plan)
+
+This is conceptual; Codex will later translate to C#.
+
+### 4.1 Who owns OnTriggerEnter2D?
+
+**Design choice:** keep trigger handling on the portal side:
+
+* `QS_Portal` has `OnTriggerEnter2D(Collider2D other)`:
+
+  1. Check if `mode == Entrance`; if Exit, ignore triggers (for now).
+  2. Check if `other` belongs to a shape:
+
+     * Look for `QS_ShapeMotion` or `QS_Shape` component on `other` or its parent.
+  3. Check anti-loop conditions:
+
+     * Has this shape exceeded `maxTeleportsPerShape`?
+     * Was it teleported within `reentryCooldown` seconds?
+  4. If all good, call a local helper:
+
+     * `PerformTeleportFor(shapeMotion)`.
+
+Shapes remain “dumb” about portals; they just move and let portals redirect them.
+
+### 4.2 Computing exit position & velocity
+
+In `PerformTeleportFor(shapeMotion)`:
+
+1. Validate `linkedPortal`:
+
+   * If null → log error & return (no teleport).
+
+2. Read shape data:
+
+   * Current world position `pIn`.
+   * Current velocity `vIn` (from Rigidbody2D or motion script).
+
+3. Compute **exit position**:
+
+   * Start from `linkedPortal.transform.position`.
+   * Convert `exitOffsetLocal` from local to world space using the linked portal’s Transform.
+   * `pOut = linkedPortal.position + linkedPortal.TransformVector(exitOffsetLocal)`.
+
+   Design guidelines:
+
+   * For v1 tests, offset should place the shape just “outside” the exit portal ring, slightly in front of its forward direction, to avoid immediate re-trigger.
+
+4. Compute **exit velocity**:
+
+   * Basic rules:
+
+     * If `preserveSpeedMagnitude` is true:
+
+       * `speed = |vIn|`
+     * Else:
+
+       * `speed = |vIn| * exitSpeedMultiplier` (or a fixed design speed).
+
+   * Direction:
+
+     * If `orientToExitDirection` is true:
+
+       * Use exit portal’s “forward” (e.g., `Transform.up`) as base direction.
+     * Else:
+
+       * Keep vIn’s direction.
+
+   * Final velocity `vOut` = `dir * speed`.
+
+5. Apply:
+
+   * Set shape’s position to `pOut`.
+   * Set shape’s velocity to `vOut` through its Rigidbody2D/motion script.
+
+6. Record **teleport metadata**:
+
+   * Update shape-side state:
+
+     * `lastPortal` = this portal.
+     * `lastTeleportTime = Time.time`.
+     * Increment `teleportCount`.
+   * Optionally, call into `QS_PortalVFXStub` on both portals to play entry/exit visuals.
+
+This is all you need for the Branch-13 manual test: shapes enter one side, pop out the other, continue falling (or flying) with predictable motion.
+
+### 4.3 Shape-side teleport state
+
+To avoid stuffing shape-specific state into the portal, add small optional fields to `QS_ShapeMotion` or a tiny `QS_ShapeTeleportState` component:
+
+* `QS_Portal lastPortalUsed`
+* `float lastTeleportTime`
+* `int totalTeleportsThisRun`
+
+Portals only read/update this; they don’t know about scoring or difficulty yet.
+
+---
+
+## 5. Visuals & VFX (simple stub)
+
+Branch 23 will add full juice, but Branch 13 must provide:
+
+* A clear **visual identity** for portals:
+
+  * Neon ring or oval, animated or rotating slowly.
+  * Different color/treatment for Entrance vs Exit (e.g., blue vs orange in v1).
+* A tiny VFX stub so you can see them actively “doing something” on teleport.
+
+Component `QS_PortalVFXStub`:
+
+* Holds references to:
+
+  * SpriteRenderer(s), maybe a small glow.
+* Methods (no code now, just concept):
+
+  * `PlayIdleLoop()` – subtle pulsing/rotation.
+  * `PlayTeleportPulse()` – quick brightness/scale pulse when a shape teleports.
+* Tuning knobs:
+
+  * Pulse duration, scale factor, color multiplier.
+* No coroutines in Update if possible; use a simple, cheap timer update.
+
+This gives Codex a place to plug proper VFX later but keeps this branch minimal.
+
+---
+
+## 6. Manual test setup (what you should do in Unity)
+
+To verify Branch 13 before integrating with cuts:
+
+1. **QS_Portal prefab**
+
+   * Create prefab as described.
+   * Configure default values:
+
+     * mode = Entrance (you’ll override in scene).
+     * exitOffsetLocal = (0, 1) – 1 unit above exit center in its local up.
+     * orientToExitDirection = true.
+     * preserveSpeedMagnitude = true.
+     * exitSpeedMultiplier = 1.0.
+     * reentryCooldown = 0.3–0.4s.
+     * maxTeleportsPerShape = 3.
+
+2. **Place test pair**
+
+   * Under `PortalsRoot/PortalPair_Test_01`:
+
+     * `Portal_Entrance_01`: mode=Entrance.
+     * `Portal_Exit_01`: mode=Exit.
+   * Link them:
+
+     * Each portal’s `linkedPortal` = the other.
+   * Positions:
+
+     * Entrance: mid-height on the left side of playfield.
+     * Exit: slightly lower on the right side.
+
+3. **Spawner tuning**
+
+   * Use existing `QS_ShapeSpawner` but for test:
+
+     * Low spawn rate (e.g., 1–2 shapes/sec).
+     * Constant moderate fall speed (e.g., early-game speed from difficulty model). 
+   * Make sure shapes fall through entrance’s trigger area naturally.
+
+4. **Run & observe**
+
+   * Enter Play in `QS_Main`.
+   * Watch shapes:
+
+     * As they fall into `Portal_Entrance_01`, they should disappear and instantly reappear coming out of `Portal_Exit_01`, continuing along the exit direction.
+   * Check:
+
+     * No obvious “double triggers” (shape doesn’t ping-pong back and forth).
+     * Teleported shape’s speed feels consistent (no random slowdowns/speedups unless configured).
+
+5. **Edge tests**
+
+   * Move portals closer to danger/kill lines; ensure no shapes teleport below kill line.
+   * Rotate exit 90° and confirm shapes now exit sideways (if `orientToExitDirection` is true).
+   * Temporarily reduce `reentryCooldown` ≈ 0 and see how quickly loops appear – this will motivate Branch 15’s chain limit.
+
+---
+
+## 7. Future hooks (what later branches will rely on)
+
+This branch must clearly expose hooks for:
+
+* **Branch 14 – Turning Cuts into Portals:**
+  Needs a simple, stable API like:
+
+  * “Spawn portal pair at position/direction, with given lifetime and chaos level, using the QS_Portal prefab.” 
+
+* **Branch 15 – Chain Reaction Rules:**
+  Will:
+
+  * Use `maxTeleportsPerShape`, lifetime, and `reentryCooldown` to enforce chain caps. 
+
+* **Branch 19 – Difficulty model:**
+  Uses `portalLimit(D)` and “portal chaos” to decide:
+
+  * How many active portal pairs you can have.
+  * How long they live.
+  * How aggressively they bend trajectories. 
+
+Document in the guide that **QS_Portal** is the *only* prefab type Branch 14 is allowed to spawn, and any future portal behavior must be layered on top (not fork new portal types), to keep everything consistent.
+
+---
+
+## 8. How to drive Codex for this branch (step pattern)
+
+When you actually implement:
+
+1. **Step 1 – Create QS_Portal.cs skeleton yourself**
+
+   * Empty class in correct namespace, with the fields listed above as comments.
+   * Then ask Codex: “Fill out this class according to these comments, keep all logic local, no allocation in Update, use OnTriggerEnter2D for entrance behavior.”
+
+2. **Step 2 – Add shape-side teleport state**
+
+   * In `QS_ShapeMotion` (or a tiny `QS_ShapeTeleportState`), add fields and reset logic for `lastPortalUsed`, `lastTeleportTime`, `totalTeleportsThisRun`.
+
+3. **Step 3 – Create QS_PortalVFXStub.cs**
+
+   * Minimal: idle pulse and teleport pulse.
+   * Emphasize to Codex: “No particles yet, just color/scale changes.”
+
+4. **Step 4 – Wire test pair in QS_Main**
+
+   * Manually set references in inspector.
+   * Run tests and adjust offsets / cooldowns.
+
+Always keep prompts tiny and scoped (“only modify this file”, “don’t touch spawner or difficulty yet”) to avoid Codex rewriting unrelated systems.
+
+---
+
+## 9. BRANCH 13 SUCCESS CHECKLIST
+
+You can paste this at the bottom of your Branch 13 section:
+
+* [ ] `PortalsRoot` exists under `WorldRoot` in QS_Main.
+* [ ] `QS_Portal` prefab created with:
+
+  * VisualRoot, trigger collider, QS_Portal, QS_PortalVFXStub.
+* [ ] Enum PortalMode (Entrance/Exit) used to configure behavior.
+* [ ] Entrance portals detect shapes via trigger and forward to linked exit.
+* [ ] Teleport logic:
+
+  * Uses `exitOffsetLocal` in exit’s local space.
+  * Preserves or scales speed according to inspector fields.
+  * Optionally orients velocity to exit’s “forward” axis.
+* [ ] Shape-side teleport state (lastPortal, lastTeleportTime, totalTeleportsThisRun) exists and is updated on teleport.
+* [ ] `reentryCooldown` and `maxTeleportsPerShape` enforced so shapes don’t instantly loop.
+* [ ] Manual test: pooled shapes fall through entrance and emerge from exit with stable motion, no GC spikes, no Instantiate/Destroy calls.
+* [ ] Debug gizmos clearly show portal positions and directions for tuning.
+
+Once every box is ticked, portals are **physically solid** and ready for Branch 14 to start spawning them from actual cuts.
+
+
+BRANCH 14 – TURNING CUTS INTO PORTALS
+(CutEvent → portal pairs, with caps + lifetime)
+
+---
+
+## 0. Context
+
+From previous branches you already have:
+
+* Robust **CutEvents** with energy, slice direction, impact point, quality tiers. 
+* A tested **QS_Portal** prefab (Entrance/Exit modes, trigger teleport, offsets, reentry cooldown, max teleports per shape) and manual pair test. 
+* A difficulty model where `D ∈ [0,1]` drives `portalLimit(D)` – how many portals the game can support at once. 
+
+Branch 14’s job (from QS_Branches):
+
+> “On CutEvent, spawn matched portal pair near the cut. Connect entrance/exit references. Limit: max portal pairs per slice, portal lifetime.” 
+
+No scoring, no chain bonuses yet (that’s Branch 15/17). You’re just turning **player action → reactive geometry**.
+
+---
+
+## 1. Responsibilities of Branch 14
+
+This branch must introduce:
+
+1. A **QS_PortalSpawner** system that:
+
+   * Listens to `QS_CutResolver.OnCutsResolved(slice, cuts)`.
+   * Decides *if* and *how many* portal pairs to spawn for that slice.
+   * Places and orients each pair in world space near the relevant cuts.
+   * Enforces **per-slice caps** and **global caps** (`portalLimit(D)`).
+
+2. A clear **PortalPairInstance** runtime structure:
+
+   * References entrance/exit `QS_Portal` instances.
+   * Knows spawn time and configured lifetime.
+   * References which `CutEvent` created it (for debugging/analytics).
+
+3. A **lifetime & cleanup loop**:
+
+   * Each pair auto-expires after `lifetime(D)` seconds.
+   * On expiry: visually close portals, disable triggers, return to pool or destroy.
+
+4. Debug & tuning hooks:
+
+   * Inspector-visible thresholds and caps.
+   * Optional debug gizmos showing spawn positions and “cut → portal” mapping.
+
+Branch 14 is “brains” on top of Branch 13’s portal prefab.
+
+---
+
+## 2. New world system: QS_PortalSpawner
+
+### 2.1 Scene placement
+
+Under `WorldRoot` in `QS_Main`:
+
+* `PortalsRoot`
+
+  * (existing from Branch 13)
+  * `QS_PortalSpawner` (component on `PortalsRoot` or child)
+
+`QS_PortalSpawner` becomes the **single authority** for creating and tracking all runtime portal pairs.
+
+### 2.2 Inputs & outputs
+
+**Inputs:**
+
+* Event from Branch 12:
+
+  * `OnCutsResolved(SliceData slice, IReadOnlyList<CutEvent> cuts)`
+* Current difficulty scalar `D` (stub for now; later Branch 19 wires full model). 
+
+**Outputs:**
+
+* Zero or more **portal pairs** spawned per slice, instantiated from `QS_Portal` prefab under `PortalsRoot`.
+* A list/collection of active `PortalPairInstance` objects with:
+
+  * `entrance`, `exit` portals
+  * `createdAt`, `lifetime`
+  * `sourceCut` (CutEvent)
+  * `isActive` flag
+
+---
+
+## 3. Portal spawn rules (when do we create portals?)
+
+Design philosophy: **strong, intentional cuts** bend the world. Light/graze cuts don’t always create portals.
+
+### 3.1 Global cap: portalLimit(D)
+
+From difficulty model:
+
+* `portalLimit(D) = Round(Lerp(2, 6, D^0.7))` 
+
+At any moment:
+
+* Let `activePairsCount` = number of currently alive portal pairs.
+* Let `maxPairsWorld = portalLimit(D)`.
+
+Rule:
+
+* If `activePairsCount >= maxPairsWorld` when a new slice finishes:
+
+  * **Do not spawn any new portals** for that slice.
+  * Optionally record “blocked by global cap” for telemetry.
+
+This keeps chaos bounded as difficulty increases.
+
+### 3.2 Per-slice cap: maxPortalPairsPerSlice
+
+Even if the world cap allows more, one slice shouldn’t vomit 6 pairs.
+
+Define a simple function or inspector curve:
+
+* `maxPortalsPerSlice(D)`:
+
+  * Early game (D≈0): 0–1 pair.
+  * Mid game (D≈0.5): up to 2 pairs.
+  * Late game (D≈1): up to 3 pairs.
+
+For v1, keep it as serialized fields on `QS_PortalSpawner`:
+
+* `int maxPairsPerSliceEasy = 1`
+* `int maxPairsPerSliceMid = 2`
+* `int maxPairsPerSliceHard = 3`
+
+And a simple rule:
+
+* If `D < 0.3` → use Easy.
+* If `0.3 ≤ D < 0.7` → Mid.
+* If `D ≥ 0.7` → Hard.
+
+Later, Branch 19 can formalize this, but Branch 14 just needs something tunable and predictable.
+
+### 3.3 Energy thresholds: which cuts upgrade to portals?
+
+From Branch 12, cuts have:
+
+* `energy ∈ [0,1]` and `quality` tiers: Weak, Normal, Strong, Perfect. 
+
+Define energy gates:
+
+* `E_minSpawn` – minimum energy for *any* portal spawn.
+* `E_secondSpawn` – higher threshold where a second pair is allowed.
+* Example default:
+
+  * `E_minSpawn = 0.35` (Normal+)
+  * `E_secondSpawn = 0.75` (Strong+)
+
+Rules per slice:
+
+1. **Filter** cuts:
+
+   * `eligibleCuts = cuts where energy ≥ E_minSpawn`.
+
+2. If `eligibleCuts` is empty:
+
+   * No portals spawned for this slice.
+
+3. Sort `eligibleCuts` by descending energy.
+
+4. Let `capSlice = maxPortalsPerSlice(D)` and `capWorldRemaining = maxPairsWorld - activePairsCount`.
+
+   * `spawnBudget = min(capSlice, capWorldRemaining)`.
+
+5. For each cut in `eligibleCuts` (in order) until budget runs out:
+
+   * For first cut:
+
+     * Always spawn 1 pair.
+   * For later cuts:
+
+     * Optional: require energy ≥ `E_secondSpawn` or tie to difficulty:
+
+       * At low D: only strongest cut gets a portal.
+       * At higher D: allow 2–3 portal pairs if enough high-energy cuts.
+
+This ensures slices feel powerful but not spammy.
+
+---
+
+## 4. Portal placement & orientation
+
+The key is to align portals with **shape trajectories** and keep things fair.
+
+### 4.1 Coordinate info available
+
+From `CutEvent` you have:
+
+* `impactPoint` (world position)
+* `sliceDirection` (unit vector)
+* `shapeCenter` and **fall direction** (virtually `Vector2.down` for normal shapes)
+
+Also from world setup:
+
+* `worldBounds` / kill line position (from Branch 4). 
+
+### 4.2 Entrance placement
+
+Goal: shapes falling from top through their normal lane should naturally intersect the entrance soon after the cut happened, giving a chance to use the new portal for chains.
+
+For each chosen `CutEvent`:
+
+1. Compute the **lane** or horizontal x-position of the affected shape (e.g., from `shapeCenter.x`).
+
+2. Choose entrance position `pEntrance` as:
+
+   * Start from `impactPoint`.
+
+   * Move **upwards** along fall direction by a small offset `hEntranceOffset` (e.g., 0.5–1.0 units):
+
+     * `pEntrance ≈ impactPoint + upOffset * Vector2.up` (if positive up; if your world uses downwards, invert).
+
+   * Clamp y so it’s above kill line by at least a safety margin (e.g., `killLineY + 2.0`).
+
+3. For horizontal placement:
+
+   * Keep `pEntrance.x ≈ shapeCenter.x` so it sits in the lane where action just happened.
+   * Optionally clamp within world horizontal bounds minus padding.
+
+So the picture is: **a glowing ring appears just above where you sliced**, ready to catch new shapes.
+
+### 4.3 Exit placement
+
+The exit should create **spatial interest** but not teleport shapes off-screen or into unfair positions.
+
+Design rules:
+
+* Exit appears:
+
+  * Horizontally **mirrored** to other side or shifted into a different lane.
+  * Vertically **lower** than entrance but still above kill line.
+
+Simple v1 scheme:
+
+1. Mirror horizontally across screen center:
+
+   * Let `xCenter` = (leftBound + rightBound) / 2.
+   * `xOffset = pEntrance.x - xCenter`.
+   * `pExit.x = xCenter - xOffset` (mirror around center).
+
+2. Vertical position:
+
+   * `pExit.y = pEntrance.y - vDrop`, where `vDrop` ≈ 2–3 units.
+   * Clamp so `pExit.y` remains at least `1.5–2.0` units above kill line.
+
+3. Orientation:
+
+   * Entrance’s “forward” points **down** (with the flow of gravity) so shapes fall into them naturally.
+   * Exit’s “forward” points slightly **forward/down** (e.g., diagonal) so teleported shapes exit with a useful trajectory (for hitting more shapes or reaching another portal).
+
+You don’t hard-code directions in this doc – but specify: **Codex must set portal transforms so their local “up” = exit direction which QS_Portal uses to orient velocity if `orientToExitDirection == true`.**
+
+### 4.4 Fallback / safety corrections
+
+Before finalizing positions:
+
+* If either portal would be:
+
+  * Outside world horizontal bounds minus a margin.
+  * Below kill line.
+  * Too close (< some radius) to an existing portal.
+
+Then:
+
+* Either **adjust** position back into a safe range, or
+* **Cancel spawn** for that cut and log a debug message (“Portal spawn skipped: unsafe placement”).
+
+This aligns with the fairness and reaction-window math in the difficulty doc. 
+
+---
+
+## 5. Portal lifetime and “portal chaos” level
+
+Difficulty model says D controls **portal chaos: number of portals, lifetime, weird patterns**. 
+
+For Branch 14 we only care about **count & lifetime**; “weird patterns” is for later branches.
+
+### 5.1 Lifetime function
+
+We want:
+
+* Early game: fewer portals, **longer lifetime** so players feel & learn the mechanic.
+* Late game: more portals but **shorter lifetime**, creating dynamic, transient structures.
+
+Define a simple mapping for portal pair lifetime:
+
+* `lifetime(D) = Lerp(4.0, 1.5, D)` seconds (example values).
+
+Implementation detail:
+
+* `QS_PortalSpawner` computes `float life = lifetime(D)` when spawning a pair.
+* Stores `createdAt = Time.time`, `expiresAt = createdAt + life` in PortalPairInstance.
+
+### 5.2 Cleanup loop
+
+`QS_PortalSpawner` needs a per-frame or fixed-interval update:
+
+1. Iterate active pairs:
+
+   * If `Time.time >= expiresAt`:
+
+     * Mark pair as expired.
+     * Call a helper:
+
+       * Disable colliders on both portals.
+       * Trigger “portal closing” VFX (Branch 23 will later expand).
+       * Return instances to a portal pool or `Destroy` (depending on performance plan).
+
+2. Keep active pairs list tightly maintained (no nulls/leaks).
+
+This ensures global portal count naturally stays within `portalLimit(D)` without manual micromanagement.
+
+---
+
+## 6. How QS_PortalSpawner ties into difficulty (even before Branch 19)
+
+Branch 19 will implement `BaseDifficulty(t)` and maybe DDA. 
+
+For Branch 14:
+
+* Provide a stub in `QS_PortalSpawner`:
+
+  * Either:
+
+    * A serialized `float debugD` (0–1) you tweak manually, **OR**
+    * A reference to a `QS_DifficultyController` that, for now, just returns a constant.
+
+* All portal decisions (caps, lifetime) should go through **one local function**:
+
+  * Example concept: `float GetDifficultyScalar()` inside spawner.
+  * When Branch 19 arrives, it wires this up to real difficulty logic without touching portal code.
+
+This keeps the responsibilities clean.
+
+---
+
+## 7. Debugging & tuning tools
+
+Branch 14 should add lightweight tools to make reasoning about portal behavior trivial:
+
+1. **Inspector summary on QS_PortalSpawner:**
+
+   * Readonly counts:
+
+     * `activePairs`
+     * `portalsSpawnedThisRun`
+     * `portalsSkipped_CapReached`
+     * `portalsSkipped_UnsafePlacement`
+   * Threshold fields:
+
+     * `E_minSpawn`, `E_secondSpawn`
+     * `maxPairsPerSliceEasy/Mid/Hard`
+     * `lifetimeLowDifficulty`, `lifetimeHighDifficulty`
+
+2. **Scene gizmos (editor only):**
+
+   * For each active pair:
+
+     * Line between entrance and exit.
+     * Color intensity or thickness scaled by remaining lifetime.
+   * Optionally draw small icons at planned spawn positions before they appear, if you add a debug preview mode.
+
+3. **Verbose logs toggle:**
+
+   * When enabled:
+
+     * On each slice: log cut energies and which ones produced portals.
+     * On each portal spawn: log `D`, chosen positions and lifetime.
+     * On each expiration: log reason (time vs manual kill).
+
+---
+
+## 8. How to drive Codex for this branch
+
+When you actually implement this:
+
+1. **Create empty QS_PortalSpawner.cs**:
+
+   * Add fields for:
+
+     * Portal prefab reference.
+     * Portal caps & thresholds.
+     * Collections to track active PortalPairInstance (can be a small struct/class inside file).
+   * No logic yet.
+
+2. **Prompt Codex with a focused context:**
+
+   * Provide:
+
+     * `QS_Portal` interface (fields, methods) from Branch 13.
+     * `CutEvent` interface (fields used here).
+     * The *Branch 14 section* from your guide (this text).
+   * Ask Codex:
+
+     * “Implement QS_PortalSpawner that subscribes to CutResolver.OnCutsResolved, uses portalLimit(D) & per-slice caps as described, and spawns portal pairs using QS_Portal prefab under PortalsRoot. Implement lifetime & cleanup. Do not modify other systems. No scoring or chain logic.”
+
+3. **Wire events in Unity:**
+
+   * Ensure `QS_CutResolver` has a UnityEvent or C# event you can hook.
+   * Drag `QS_PortalSpawner` into the listener slot or wire via script.
+
+4. **Manual test pass:**
+
+   * Set `debugD` low (~0.2), tune thresholds so only very strong cuts spawn portals.
+   * Slice a few shapes, verify:
+
+     * Portal pairs appear in plausible positions.
+     * Count never exceeds caps.
+     * Portals disappear after lifetime.
+   * Vary `debugD` to simulate late game and observe more, shorter-lived portals.
+
+Keep prompts **small and file-scoped** (“only modify QS_PortalSpawner.cs”) to prevent Codex from rewriting Branch 13 or CutResolver logic.
+
+---
+
+## 9. BRANCH 14 SUCCESS CHECKLIST
+
+Add this to your guide:
+
+* [ ] `QS_PortalSpawner` exists under `PortalsRoot` and is the **only** system creating portal pairs.
+* [ ] `QS_PortalSpawner` subscribes to `OnCutsResolved(slice, cuts)` from `QS_CutResolver`.
+* [ ] Per-slice portal cap (`maxPortalsPerSlice(D)`) is enforced.
+* [ ] Global cap uses `portalLimit(D)` from difficulty model; no more than `portalLimit(D)` active pairs at once. 
+* [ ] Only cuts with energy ≥ `E_minSpawn` can spawn portals; stronger cuts are preferred when there is a cap.
+* [ ] Portal entrance appears just above the cut lane; exit is mirrored to a different lane and lower in Y, but never outside safe bounds.
+* [ ] Unsafe placements are detected and skipped with debug info.
+* [ ] Each pair gets a lifetime derived from `D` (`lifetime(D)`), after which it auto-expires and cleans up.
+* [ ] Inspector shows clear debug counts and tuning fields; gizmos visualize portal links.
+* [ ] With difficulty stubbed (constant D), you can easily simulate early vs late-game behavior by tweaking D and thresholds.
+
+Once every box is ticked, your **Cut → Portal** pipeline is stable, tunable, and ready for Branch 15 to add chain rules and scoring hooks on top.
+
+# BRANCH 15 – CHAIN REACTION RULES (PORTAL BEHAVIOR, CHAINS, SAFETY CAPS)
+
+---
+
+## 1. CONTEXT SUMMARY (WHAT BRANCHES 1–14 ALREADY DID)
+
+When this branch starts, assume:
+
+* **Project & scenes ready:** Unity 6 project, URP, 1080×1920 portrait, `QS_Bootstrap`, `QS_Menu`, `QS_Main` exist with basic camera + bounds and clean folder layout under `Assets/QuantumSlice/…` (Branches 1–4).
+* **Input & slice basics:**
+
+  * Central **InputRouter** (mouse/touch → `OnTouchStart/Move/End`).
+  * Neon line prefab + controller draws clean HD lines.
+  * Freehand slicing works, with point-density clamped, and a **SliceData** struct logged (Branches 5–7).
+* **Shapes & motion:**
+
+  * Circle / square / triangle prefabs with `Rigidbody2D` + colliders.
+  * Spawner at top of screen spawning shapes in lanes, moving downward, then pooled (Branches 8–10).
+* **Slice → shape interaction:**
+
+  * Robust intersection detection between slice geometry and active shapes.
+  * A **CutEvent** object emitted when a “real” cut happens (length/angle/speed checks done). (Branches 11–12)
+* **Portals exist at v1:**
+
+  * `QS_Portal` entrance/exit prefabs with trigger colliders + basic VFX.
+  * Simple teleporter test: when a shape enters an entrance, it is moved to the exit with a basic offset, keeping velocity in some default way. (Branch 13)
+* **Cuts → portals:**
+
+  * On `CutEvent`, a matched portal pair is spawned near the cut line.
+  * Each slice has a limited number of portals, portals have lifetimes, and entrance/exit links are set correctly. (Branch 14) 
+
+This branch **does not** create more portals; it **defines the rules** for how shapes behave once portals exist and how chain reactions behave.
+
+---
+
+## 2. BRANCH GOAL (WHAT 15 OWNS)
+
+This branch owns three things:
+
+1. **Portal physics rules:**
+   Clear, deterministic rules for how a shape’s velocity and trajectory change when it teleports through a portal.
+
+2. **Chain reaction & scoring hooks:**
+   A way to detect “this shape is in a portal chain” and compute a simple chain bonus (length-based), exposing this to the later scoring/ combo branch without touching UI.
+
+3. **Safety caps & chaos limits:**
+   Hard caps on:
+
+   * How many times a **single shape** can teleport.
+   * How many **teleports total** can happen in a short window or per slice/run, to avoid runaway chaos and physics explosions.
+
+---
+
+## 3. WHERE THIS LOGIC LIVES IN THE PROJECT
+
+### 3.1 Script locations
+
+Keep a clean structure under:
+
+* `Assets/QuantumSlice/Scripts/Portals/`
+
+  * `QS_Portal.cs` (already exists from Branch 13)
+  * `QS_PortalChainRules.cs` (new – this branch’s main script, no MonoBehaviour requirement; can be a plain C# helper class or Scriptable object logic)
+  * `QS_PortalChainRuntime.cs` (new – runtime tracker component attached to a central root, e.g. `QuantumSliceRoot`)
+
+Shapes already have some controller script, e.g. `QS_Shape.cs` or similar (from Branch 8–9). This branch will **extend** that script with chain-related fields and methods, but **not rewrite its core movement**.
+
+### 3.2 Data/config objects
+
+Introduce one central config type (name suggestion):
+
+* `QS_PortalChainConfig` (could be ScriptableObject or a serializable config struct on `QS_PortalChainRuntime`):
+
+  It should contain:
+
+  * Base **velocity multiplier** per teleport (e.g. 1.0x at low difficulty → up to ~1.4x at high).
+  * Max **exit speed clamp factor** relative to the normal `shapeSpeed(D)` from the difficulty model. 
+  * Max **teleports per shape**.
+  * Max **teleports per slice** (for the chain triggered by that slice).
+  * Optional global cap: max **teleports per second** or per run (to avoid insane chaos).
+
+Later Branch 19 can tweak these using `portalLimit(D)` and `D` difficulty scalar; this branch just defines the fields and baseline default values. 
+
+---
+
+## 4. PORTAL PHYSICS RULES (VELOCITY & PATH)
+
+### 4.1 Conceptual rule
+
+When a shape enters a portal entrance and exits an exit, the behavior should:
+
+* **Preserve momentum feel** (no jarring slowdowns unless capped).
+* **Reorient** the trajectory based on the exit’s orientation, not just the incoming vector.
+* **Optionally boost** speed slightly to reward chain usage but never exceed safe caps.
+
+### 4.2 Required inputs for the algorithm
+
+For each teleport event, you need:
+
+* `shapeVelocityIn`: current velocity vector of the shape just before teleport.
+* `shapeSpeedBase`: “ideal” speed given the current difficulty `D` (from difficulty model).
+* `portalEntranceForward`: a normalized 2D direction describing the entrance’s forward direction (e.g., the portal’s local +Y in world space).
+* `portalExitForward`: same, for the exit.
+* Optionally: slice direction vector that generated this portal (stored in `CutEvent`) to bias direction.
+
+### 4.3 Output rules (what to compute)
+
+**Rule 1 – base direction:**
+
+* Compute new direction primarily from **exit forward**:
+
+  * New direction = normalized `portalExitForward` blended slightly with incoming direction if you want continuity.
+  * Avoid fully random angles; keep it predictable.
+
+**Rule 2 – speed scaling:**
+
+* Define a scalar `speedMultiplierChainBase` (1.0–1.3) for teleport exits.
+* Actual target speed = `shapeSpeedBase * speedMultiplierChainBase`.
+
+**Rule 3 – clamp to fairness cap:**
+
+* Let `maxSpeedCap = shapeSpeedBase * speedCapFactor`.
+
+  * `speedCapFactor` in config: around `1.6` early, maybe up to `1.9` at very high D.
+* If computed target speed exceeds cap, clamp it.
+
+**Rule 4 – teleport safety margin:**
+
+* When placing the shape at the exit, ensure:
+
+  * It spawns **slightly behind** the exit collider along `-portalExitForward` by a small radius buffer (e.g. shape radius + tiny epsilon).
+  * Its new velocity does **not** immediately drive it into a wall or out of bounds; if exit is too close to kill line, you can nudge its starting point upward a bit.
+
+You **do not** write the code here; you simply enforce that Codex must:
+
+* Take these inputs,
+* Compute direction + speed according to config,
+* Apply them to the shape’s `Rigidbody2D.velocity`.
+
+---
+
+## 5. CHAIN REACTION & SCORING MODEL
+
+### 5.1 Concept: per-shape chain state
+
+Each `QS_Shape` should gain these minimal fields:
+
+* `currentTeleportCount` – how many times this shape has teleported in this run.
+* `currentChainId` – an integer or token representing the chain this teleport belongs to (so if the same slice teleports multiple shapes, they can share chain id if needed).
+* `currentChainLength` – how many portals this shape has passed in its **current chain** (resets if the shape is destroyed, despawned, or chain broken).
+
+### 5.2 Chain detection
+
+Define a **portal chain** as:
+
+> A sequence where a shape passes through 1+ portals, **without leaving the playfield or being destroyed**, within a short time window.
+
+Your chain logic must:
+
+* Reset `currentChainLength` to `0` when:
+
+  * The shape is spawned.
+  * The shape is teleported for the **first** time.
+* Each time the shape teleports:
+
+  * Increment `currentTeleportCount`.
+  * Increment `currentChainLength`.
+* Optionally store a `lastTeleportTime` so you can detect if chain “times out” (e.g. if long time passes between teleports, treat the next one as a new chain).
+
+### 5.3 Scoring hook (no UI yet)
+
+This branch **does not** touch HUD/score text. It only emits **events / data** that Branch 17 will read.
+
+Define a simple conceptual bonus:
+
+* Base hit score (for “shape destroyed”) is defined in Branch 17.
+* This branch defines a **chain bonus multiplier** based on `currentChainLength`:
+
+  * For example:
+
+    * Chain length 1 → no bonus (just a normal teleport).
+    * Chain length 2 → +10% bonus.
+    * Chain length 3 → +25% bonus.
+    * Chain length 4+ → +40% bonus (cap here, or increase more carefully later).
+
+Implementation requirement:
+
+* When a shape is **destroyed** after being in a chain (e.g., by leaving screen, reaching danger line, or hitting some target), this branch should provide:
+
+  * `onChainResolved(shapeId, chainLength, chainScoreMultiplier)`
+
+* Branch 17 will subscribe to this and apply the actual scoring math and combo UI.
+
+### 5.4 Chain metrics for difficulty (future use)
+
+Store rolling metrics that Branch 19 / DDA might use:
+
+* Average `chainLength` over last N resolved chains.
+* Max chain length this run.
+* Teleports per minute.
+
+This branch only **records** them in `QS_PortalChainRuntime`; decisions based on them (difficulty adjustment) belong to later branches.
+
+---
+
+## 6. SAFETY CAPS – TELEPORT LIMITS & CHAOS CONTROL
+
+### 6.1 Per-shape caps
+
+Design goals:
+
+* Avoid infinite bouncing loops between portals.
+* Avoid shapes teleporting so many times that physics becomes unstable or unreadable.
+
+Introduce two configs:
+
+* `maxTeleportsPerShapeBase` (e.g. 2 early game).
+* `maxTeleportsPerShapeHigh` (e.g. 4 at high difficulty).
+
+Later Branch 19 maps difficulty scalar `D` into this, roughly consistent with `portalLimit(D)` already defined (2 → 6 portals). 
+
+For now, specify:
+
+* Early D (0–0.3): max 2 teleports per shape.
+* Mid D (0.3–0.7): max 3 teleports per shape.
+* High D (0.7–1): max 4 teleports per shape.
+
+Behavior:
+
+* Each time a shape teleports, increment `currentTeleportCount`.
+* If `currentTeleportCount` reaches the cap:
+
+  * Mark the shape as **no longer portal-eligible** (a flag on `QS_Shape`).
+  * Future portal triggers should either:
+
+    * Ignore this shape, or
+    * Treat portals as normal collision obstacles for it (design choice, but pick one and document).
+
+### 6.2 Per-slice & global caps
+
+To respect **portalLimit(D)** and avoid runs with absurd chain spam: 
+
+* For each slice (each `CutEvent`), track:
+
+  * `teleportsFromThisSlice` (count of teleports that originated from portals created by this slice).
+
+  * Cap it with `maxTeleportsPerSlice`, e.g.:
+
+    * Early D: 4
+    * Mid D: 8
+    * High D: 10–12 (but keep within reasonable chaos)
+
+  * Once reached, new portals spawned by that slice should **stop teleporting** new shapes; they can either:
+
+    * Visually fizzle out, or
+    * Remain as harmless FX.
+
+* Global per-run cap:
+
+  * `maxTeleportsPerRun` (large number, e.g. 200–300), mostly a failsafe.
+  * If exceeded, temporarily disable portal teleporting for a cooldown window (e.g., 5 seconds) to let the system “cool down”.
+
+### 6.3 Fairness rules at teleport exit
+
+Explicit constraints Codex must respect when implementing:
+
+* After teleport, shape must:
+
+  * Have **at least the minimum reaction window** before hitting the danger line (use the `T_impact` ≥ `T_draw + T_margin` rule from difficulty doc). 
+  * Not be placed so close to another portal that it instant-teleports again without meaningful player agency (unless it’s a deliberate extreme pattern for very high D, and even then limited).
+
+If a teleport would violate these constraints:
+
+* Either reject the teleport (shape continues on original path), or
+* Adjust exit placement/velocity to preserve the minimum reaction time.
+
+---
+
+## 7. RUNTIME COMPONENT – QS_PortalChainRuntime
+
+This branch should define a **single MonoBehaviour** on `QuantumSliceRoot`:
+
+**Responsibilities:**
+
+* Central registry of:
+
+  * Total teleports this run.
+  * Teleports per slice.
+  * Chain metrics (average length, best length, chains per minute).
+* Providing **query functions** for:
+
+  * “Is this shape allowed to teleport again?”
+  * “Has this slice hit its teleport cap?”
+* Raising clean events for scoring and analytics:
+
+  * `OnChainTeleport(shape, chainLength)`
+  * `OnChainResolved(shape, chainLength, chainScoreMultiplier)`
+
+It does **not** manage portal lifetime (Branch 14 already does) and **not** manage overall difficulty (Branch 19).
+
+---
+
+## 8. DEBUGGING & INSPECTOR KNOBS
+
+To make this tunable and debuggable:
+
+* Add a `debugShowChainInfo` toggle on `QS_PortalChainRuntime`:
+
+  * When true, draw simple **on-screen debug text**: current chain length, teleports this run, teleports this slice.
+  * Optionally show a small label over shapes with their current chain count.
+
+* Expose config values in the inspector:
+
+  * `speedMultiplierChainBase`
+  * `speedCapFactor`
+  * `maxTeleportsPerShapeBase / High`
+  * `maxTeleportsPerSlice`
+  * `maxTeleportsPerRun`
+  * `chainBonusCurve` (could be a simple array of multipliers by chain length).
+
+---
+
+## 9. DONE CHECKLIST FOR BRANCH 15
+
+Branch 15 is complete when:
+
+* Teleporting through a portal **feels** consistent: predictable direction, slightly juiced speed, never absurd or unfair.
+* Shapes clearly participate in chains; chain length is tracked and visible in debug mode.
+* Per-shape and per-slice caps are enforced; you cannot get infinite or runaway teleports.
+* A clean event or data struct exists that summarizes **chain info for scoring**, ready for Branch 17 to consume.
+* All of this is clearly described in comments / Guide.txt so any future branch can read and instantly understand:
+
+  * Where chain logic lives,
+  * What constraints exist,
+  * Which hooks are exposed.
+

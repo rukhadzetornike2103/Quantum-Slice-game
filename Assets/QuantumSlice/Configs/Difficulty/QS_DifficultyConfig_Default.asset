@@ -1,0 +1,79 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6920a02784c50f94c9238caa83c76c22, type: 3}
+  m_Name: QS_DifficultyConfig_Default
+  m_EditorClassIdentifier: 
+  _cycles:
+  - id: C0
+    displayName: Warmup
+    startTimeSeconds: 0
+    endTimeSeconds: 30
+    minDifficulty: 0
+    maxDifficulty: 0.2
+    spawnIntervalMin: 1.2
+    spawnIntervalMax: 1.6
+    fallSpeedMin: 3
+    fallSpeedMax: 4.5
+    maxActiveShapes: 5
+    portalLimit: 1
+    missTolerance: 5
+    easyWeight: 1
+    mediumWeight: 0.5
+    hardWeight: 0
+  - id: C1
+    displayName: Ramp
+    startTimeSeconds: 30
+    endTimeSeconds: 60
+    minDifficulty: 0.2
+    maxDifficulty: 0.45
+    spawnIntervalMin: 1
+    spawnIntervalMax: 1.3
+    fallSpeedMin: 4.5
+    fallSpeedMax: 6
+    maxActiveShapes: 6
+    portalLimit: 2
+    missTolerance: 4
+    easyWeight: 0.6
+    mediumWeight: 0.8
+    hardWeight: 0.2
+  - id: C2
+    displayName: Press
+    startTimeSeconds: 60
+    endTimeSeconds: 90
+    minDifficulty: 0.45
+    maxDifficulty: 0.7
+    spawnIntervalMin: 0.85
+    spawnIntervalMax: 1.1
+    fallSpeedMin: 6
+    fallSpeedMax: 8
+    maxActiveShapes: 7
+    portalLimit: 3
+    missTolerance: 3
+    easyWeight: 0.3
+    mediumWeight: 0.9
+    hardWeight: 0.5
+  - id: C3
+    displayName: Peak
+    startTimeSeconds: 90
+    endTimeSeconds: 999
+    minDifficulty: 0.7
+    maxDifficulty: 1
+    spawnIntervalMin: 0.7
+    spawnIntervalMax: 0.95
+    fallSpeedMin: 8
+    fallSpeedMax: 11
+    maxActiveShapes: 8
+    portalLimit: 4
+    missTolerance: 2
+    easyWeight: 0.1
+    mediumWeight: 0.7
+    hardWeight: 1

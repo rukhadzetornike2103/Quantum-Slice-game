@@ -1,0 +1,244 @@
+Nice, this is the right place to pause and do the “math brain” pass before we start spawning chaos. Let’s build a difficulty model for **Quantum Slice** that you can literally plug into a Guide.txt.
+
+I’ll treat this as **Difficulty Model v1** for the whole game.
+
+---
+
+## 1. Single difficulty scalar: D(t)
+
+We drive everything from one scalar **D ∈ [0, 1]** that grows over time and by cycle.
+
+Use an **exponential ease-in** (standard trick in endless runners) so it ramps fast at first but never becomes mathematically insane. ([Game Development Stack Exchange][1])
+
+Let:
+
+* `t` = seconds since run start
+* `cycleIndex` = 0,1,2… (every 30s or so)
+* `tCycle = t - cycleIndex * 30` (time inside current 30s block)
+
+Baseline difficulty vs time:
+
+```csharp
+float BaseDifficulty(float tSeconds)
+{
+    const float cap = 1.0f;
+    const float C = 0.985f;   // scaling constant (0<C<1)
+    float t = tSeconds / 3f;  // one "step" ~3 seconds
+    return cap * (1f - Mathf.Pow(C, t));
+}
+```
+
+This is exactly the `d * v * (1 - C^t)` style curve used for endless runners: starts easy, asymptotically approaches cap. ([Game Development Stack Exchange][1])
+
+---
+
+## 2. What difficulty **actually** controls
+
+We map `D` into 6 levers:
+
+1. **Spawn rate** (shapes / second)
+2. **Shape speed** (units / second)
+3. **Max concurrent threats** on screen
+4. **Pattern complexity** (probability of tricky layouts) ([Game Developer][2])
+5. **Tolerance** (how many misses / leaks you can survive)
+6. **Portal chaos** (number of portals, lifetime, weird patterns)
+
+Design constants (you can tweak later):
+
+```text
+spawnRate(D)        = Lerp(1.5, 6.0, D^1.1)    // shapes / sec
+shapeSpeed(D)       = Lerp(3.0, 11.0, D^1.0)   // world units / sec
+maxThreats(D)       = Round(Lerp(3, 14, D^1.2))
+missTolerance(D)    = Round(Lerp(5, 1, D))     // hit points / leaks
+portalLimit(D)      = Round(Lerp(2, 6, D^0.7))
+complexityWeight(D) = D                        // 0 = only easy patterns, 1 = all
+```
+
+(`Lerp(a,b,x) = a + (b-a)*x`)
+
+---
+
+## 3. Fairness math: spacing & reaction windows
+
+Articles on difficulty curves + flow say: too easy → boredom, too hard → frustration. You keep people in flow by matching challenge to skill and giving enough time to react. ([Supersonic][3])
+
+We encode that with **reaction windows**:
+
+* Human simple reaction ~0.25s; drawing a line needs more → use **0.50–0.70s** as a safe design window.
+* For each “critical” shape we ensure the player has at least `T_window` seconds before it hits the danger line.
+
+Let:
+
+* `H` = vertical distance from spawn to danger line (world units)
+* `v` = shape speed
+* Time-to-impact `T_impact = H / v`.
+
+Hard constraint for any spawn that **demands** a slice:
+
+```text
+T_impact ≥ T_draw + T_margin
+```
+
+Example:
+
+* H = 12 units
+* v = 4 → T_impact = 3.0s (early game)
+* v = 9 → T_impact = 1.33s (late game)
+
+We can safely go down to `T_draw ≈ 0.55s`, `T_margin ≈ 0.15s` even in late game → `0.70s` window.
+
+**Spawn spacing / concurrency**
+
+Borrowing the same logic used for endless runners: you derive a **minimal time between required actions** from human ability/cooldown, then limit obstacle spawn so that requirement is never violated. ([Game Development Stack Exchange][1])
+
+Let:
+
+```text
+T_action_min  = 0.55f      // time to draw a decisive slice
+K_concurrency = 1.3f       // allow some overlap later
+```
+
+When you consider spawning a new dangerous shape:
+
+1. Compute its **deadline** at the danger line:
+   `deadlineNew = tNow + H / vNew`.
+
+2. For each existing dangerous shape `i`, we know:
+   `deadline_i = tSpawn_i + H / v_i`.
+
+3. Constraint:
+
+   ```text
+   if countDangerous >= maxThreats(D) → delay spawn
+   if for all i: |deadlineNew - deadline_i| < (T_action_min / K_concurrency) → delay spawn
+   ```
+
+So early game: `maxThreats` small, deadlines spaced. Late game: `maxThreats` bigger, more overlapping deadlines, but still not degenerate “all at once”.
+
+---
+
+## 4. Anti-repetition: pattern banks + constraints
+
+Industry PCG practice for runners is: **encode reusable patterns**, tag them with difficulty, and relax constraints as the run goes on. ([Game Developer][2])
+
+Do the same for Quantum Slice.
+
+### 4.1 Pattern definition
+
+A **Pattern** = 1–3 seconds of spawn events.
+
+Tags:
+
+* `difficulty: {Easy, Medium, Hard}`
+* `axisLoad: {Left, Right, Center, Spread, Cross}`
+* `skillType: {SimpleSlice, MultiCut, PortalChain, Precision, PanicClear}`
+* `chainPotential: 0..1`
+* `id`
+
+In data:
+
+```csharp
+class SlicePattern
+{
+    public string id;
+    public DifficultyTier tier;
+    public AxisLoad axisLoad;
+    public SkillTag skillType;
+    public float chainPotential;
+    public List<SpawnEvent> events; // (timeOffset, shapeType, lane, speedScale, etc.)
+}
+```
+
+### 4.2 Pattern selection algorithm
+
+Each **“beat”** (e.g. every 2–3 seconds) you:
+
+1. Map D → target difficulty tier:
+
+   ```text
+   D in [0.0, 0.3) → mostly Easy
+   D in [0.3, 0.7) → mix Easy/Medium
+   D in [0.7, 1.0] → Medium/Hard
+   ```
+
+2. Keep a queue of last N pattern IDs (e.g. N=4).
+
+3. Select candidate patterns where:
+
+   * `tier` near target tier (±1)
+   * not in last N
+   * `axisLoad` not repeating 3 times in a row
+   * global concurrency constraints ok (using the deadline math above)
+
+4. Weighted random choice:
+
+   ```text
+   weight = baseWeight[tier] * (1 + chainPotential * chainBias)
+   ```
+
+Early game: `baseWeight[Easy]=0.8, Medium=0.2, Hard=0.0`.
+Late game: shift to `Easy=0.1, Medium=0.5, Hard=0.4`.
+
+This is exactly the “patterns + constraints + relaxed rules over time” approach seen in Sure Footing and Mario pattern research. ([Game Developer][2])
+
+---
+
+## 5. Dynamic Difficulty Adjustment (optional layer)
+
+To keep players in **flow** (challenge ~ skill) we add a light DDA layer. ([MDPI][4])
+
+Track rolling metrics over last N seconds:
+
+* `hitRate` = slices that actually hit something / slices drawn
+* `failRate` = leaks per minute
+* `avgChainLength`
+
+Define performance score:
+
+```text
+perf = 0.5 * hitRate - 0.3 * failRateNorm + 0.2 * chainNorm
+```
+
+Clamp `perf` into [-1, +1].
+Then:
+
+```csharp
+float EffectiveDifficulty(float tSeconds, float perf)
+{
+    float baseD = BaseDifficulty(tSeconds);
+    float adjust = 0.15f * perf;      // max ±0.15
+    return Mathf.Clamp01(baseD + adjust);
+}
+```
+
+* Player doing well → perf ≈ +1 → difficulty bumps slightly faster.
+* Player struggling → perf ≈ -1 → difficulty softens a bit.
+
+You can even **quantize** this into 3 “moods” (Easy, Normal, Hard) to debug.
+
+---
+
+## 6. Example concrete numbers (for Guide.txt)
+
+Assume **H = 12 units**, cycles of **30s**. Show a few discrete steps:
+
+| Cycle | Time (s) | D (approx) | SpawnRate | Speed | maxThreats | MissTol |
+| ----- | -------- | ---------- | --------- | ----- | ---------- | ------- |
+| 1     | 0–30     | 0.10–0.25  | 1.5–2.1   | 3–4   | 3–4        | 5       |
+| 2     | 30–60    | 0.25–0.40  | 2.1–2.8   | 4–5   | 4–5        | 4       |
+| 3     | 60–90    | 0.40–0.55  | 2.8–3.5   | 5–6   | 5–7        | 4       |
+| 4     | 90–120   | 0.55–0.70  | 3.5–4.2   | 6–7   | 7–8        | 3       |
+| 5     | 120–150  | 0.70–0.80  | 4.2–4.8   | 7–8   | 8–10       | 3       |
+| 6     | 150–180  | 0.80–0.88  | 4.8–5.3   | 8–9   | 10–11      | 2       |
+| 7+    | 180+     | 0.88–1.00  | 5.3–6.0   | 9–11  | 11–14      | 1–2     |
+
+You can hard-code these as **CycleConfig** entries or compute them from the formula—up to you.
+
+---
+
+If you’re happy with this, next step is: we freeze this as **“Quantum Slice Difficulty & Pattern Model v1”** and then I’ll break it down into micro-branch tasks the way you like (branches only owning tiny surfaces: e.g., “implement D scalar + config object”, “implement spawn fairness checker”, “implement pattern selector,” etc.).
+
+[1]: https://gamedev.stackexchange.com/questions/80553/mathematics-of-difficulty-acceleration-in-endless-runners "game design - Mathematics of difficulty acceleration in endless runners - Game Development Stack Exchange"
+[2]: https://www.gamedeveloper.com/design/keep-running-procedural-level-generation-in-sure-footing "Keep Running | Procedural Level Generation in Sure Footing"
+[3]: https://supersonic.com/learn/blog/difficulty-curves/ "Difficulty Curves - It's Not That Hard - Supersonic"
+[4]: https://www.mdpi.com/2813-2084/3/2/12 "Exploring Dynamic Difficulty Adjustment Methods for Video Games"

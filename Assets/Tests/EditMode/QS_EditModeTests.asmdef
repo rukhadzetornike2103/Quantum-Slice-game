@@ -1,0 +1,20 @@
+{
+    "name": "QuantumSlice.EditModeTests",
+    "rootNamespace": "",
+    "references": [
+        "QuantumSlice"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ]
+}

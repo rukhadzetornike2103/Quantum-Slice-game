@@ -1,0 +1,1850 @@
+1️⃣ Quick sanity check on the difficulty + branch model
+
+Are the equations and logic sane?
+Yes. The model in your QS Difficulty increments.txt is basically a cleaned-up “endless runner” difficulty system: one scalar D(t) that eases toward 1 with an exponential curve, then mapped into spawn rate, speed, concurrency, tolerance, etc. That’s a standard pattern and matches published advice on difficulty curves and flow. 
+
+QS Difficulty increments
+
+The reaction-window constraint (using T_impact = H / v and enforcing a ≥0.7s window for required slices) is exactly how people avoid impossible patterns in runners and bullet-hell games: you cap how often the game can demand decisive input. 
+
+QS Difficulty increments
+
+The pattern bank + tags (Easy/Medium/Hard, axisLoad, skillType) with “no recent repeats” and difficulty-weighted random choice is also industry-standard procedural level gen. 
+
+QS Difficulty increments
+
+tl;dr: it’s coherent, tunable, and implementable. You’ll tweak numbers in playtests, but nothing is mathematically cursed.
+
+The branch list in QS Branches.txt is also good: every branch is small and focused (input router, line rendering, patterns, etc.). That’s exactly what we want for branch chats. 
+
+QS Branches
+
+So: we can safely build on this.
+
+2️⃣ BRANCH 1 – Unity Project + URP Setup (Full Detailed Guide)
+
+This branch is pure environment + structure. No gameplay, almost no code. Codex barely used.
+
+Goal of Branch 1
+Create a clean, Unity 6.x URP 2D mobile project with:
+
+1080×1920 portrait baseline
+
+URP + 2D Renderer configured
+
+Basic folder/scene skeleton for Quantum Slice
+
+VS Code wired as external editor
+
+So future branches can assume: “project+URP+VSCode are solid; we’re not fighting setup.”
+
+A. Create the Unity project (URP 2D)
+
+Open Unity Hub.
+
+Click New Project.
+
+Template choice.
+
+Prefer: a “Universal 2D” or URP-based 2D template, if available in Unity 6.x. This already has URP + 2D Renderer configured. 
+Unity Documentation
++1
+
+If there is only a generic URP template: use that; we’ll add 2D Renderer manually.
+
+Name & location.
+
+Project name: Neon_QuantumSlice
+
+Location: wherever your Unity projects live (e.g. C:\UnityProjects\Neon_QuantumSlice).
+
+Create project and let Unity open it fully (wait until Console is clear).
+
+When this is open with a basic SampleScene (or similar) and no red errors, Branch 1.A is done.
+
+B. Make sure URP + 2D Renderer are set up
+
+(If you chose a “Universal 2D” template, most of this is already done; we just verify.)
+
+Check URP package.
+
+Open Window → Package Manager.
+
+In “Unity Registry” or “In Project”, confirm Universal RP is present and at a 17.x / Unity 6 version. 
+Unity User Manual
++1
+
+Create URP Asset with 2D Renderer (if not already). 
+Unity Documentation
+
+In the Project window, right-click inside Assets/ → Create → Rendering → URP Asset (with 2D Renderer).
+
+Name it: URP_2D_QuantumSlice.
+
+Unity auto-creates:
+
+URP_2D_QuantumSlice (pipeline asset)
+
+URP_2D_QuantumSlice_Renderer (2D renderer asset)
+
+Assign URP Asset in Project Settings. 
+Unity Documentation
++1
+
+Go to Edit → Project Settings → Graphics.
+
+In Scriptable Render Pipeline Settings, drag URP_2D_QuantumSlice into the slot.
+
+Assign URP Asset for Quality levels. 
+Unity Documentation
++1
+
+Project Settings → Quality.
+
+For your active quality level (e.g., “Medium” or “High”), set Render Pipeline Asset to URP_2D_QuantumSlice.
+
+(You can duplicate a quality level “Mobile” later; for now just ensure the one you use is URP.)
+
+Enable HDR (for now).
+
+Select URP_2D_QuantumSlice asset in the Project window.
+
+In the Inspector, under Quality or General, make sure HDR is enabled and set to 32-bit precision if available. 
+Unity Documentation
++1
+
+Note: On very low-end phones we may later turn HDR off to save memory, but our design baseline is “HDR neon”.
+
+When SRP settings point to your URP asset and the Scene view still renders fine, Branch 1.B is done.
+
+C. Project folder structure for Quantum Slice
+
+We want a layout that any future branch / AI can guess from the .txt guide, like with Swing. Unity only cares that everything lives under Assets/, so we define our own structure. 
+Unity
++1
+
+In Project → Assets, create these top-level folders:
+
+_Project
+
+QuantumSlice
+
+Inside _Project, create:
+
+_Project/Scenes
+
+_Project/Settings
+
+_Project/Shared (for shared art/audio later if you turn this into a hub)
+
+Inside QuantumSlice, create:
+
+QuantumSlice/Scripts
+
+QuantumSlice/Prefabs
+
+QuantumSlice/Art
+
+QuantumSlice/UI
+
+QuantumSlice/Audio
+
+QuantumSlice/VFX
+
+(Optional but nice) Under QuantumSlice/Scripts, create subfolders:
+
+Core (GameManager, difficulty system, etc.)
+
+Input
+
+Gameplay
+
+UI
+
+From now on, every branch doc will assume scripts live in these subfolders and prefabs in QuantumSlice/Prefabs. That way, reading a txt like QS Branches gives 99% certainty where things are. 
+
+QS Branches
+
+D. Base scenes + root objects
+
+Branch list already defined the scenes: QS_Bootstrap, QS_Menu, QS_Main. We create them now (empty shells).
+
+Current sample scene.
+
+If Unity opened SampleScene or similar, save it as something like _Project/Scenes/Dev_Scratch.unity or just discard it. We won’t use it.
+
+Create QS_Bootstrap.
+
+In File → New Scene (2D template if Unity asks).
+
+Save immediately as _Project/Scenes/QS_Bootstrap.unity.
+
+In Hierarchy, create an empty GameObject:
+
+Name: BootstrapRoot.
+
+Add a tag BootstrapRoot later if we need it (optional, not critical for Branch 1).
+
+Create QS_Menu.
+
+New Scene → save as _Project/Scenes/QS_Menu.unity.
+
+In Hierarchy: QuantumSlice_MenuRoot empty GO.
+
+(We’ll add Canvas UI in a later branch; right now it’s a blank shell.)
+
+Create QS_Main.
+
+New Scene → save as _Project/Scenes/QS_Main.unity.
+
+In Hierarchy:
+
+Empty GO: QuantumSliceRoot
+
+Empty GO child of root: WorldRoot
+
+Empty GO child of root: UIRoot
+
+Set QS_Main as default Scene for now.
+
+In File → Build Settings…, click Add Open Scenes so QS_Main and QS_Menu (and maybe QS_Bootstrap) are in the list.
+
+Set QS_Main as the first scene (we may change entry point later when we wire Bootstrap).
+
+After this, your project has clean, named scenes and known roots — easy for Codex / GPT to navigate mentally.
+
+E. Camera & 2D default frame (only basics here)
+
+We’re not doing full framing rules yet (that’s Branch 4), but we need a non-broken camera.
+
+Open QS_Main.
+
+Select the Main Camera.
+
+In Inspector:
+
+Projection: Orthographic
+
+Size: start with 5 (we’ll tune later).
+
+Background: a neutral dark color (e.g., very dark blue/gray) so neon pops later.
+
+Set the Scene view to 2D mode (top left of Scene window).
+
+That’s enough for Branch 1: we just need a working 2D camera; actual world bounds & framing are Branch 4’s job. 
+
+QS Branches
+
+F. VS Code + Codex sanity
+
+You already use VS Code + Codex as your main coding environment, so this just ensures Unity is wired cleanly.
+
+Set VS Code as external editor.
+
+In Unity: Edit → Preferences… → External Tools.
+
+External Script Editor: choose Visual Studio Code.
+
+Generate project files.
+
+In the same External Tools panel, tick:
+
+Generate all .csproj files (or equivalent in 6.x).
+
+Click Regenerate project files.
+
+Create a test script.
+
+In QuantumSlice/Scripts/Core, right-click → Create → C# Script → name it QS_Dummy.cs.
+
+Double-click it; confirm VS Code opens and OmniSharp (or C# dev kit) recognizes Unity APIs (no red underlines on MonoBehaviour).
+
+Codex usage guideline for future branches:
+
+Do NOT ask Codex to create new projects or change PlayerSettings. That stays manual (less risk).
+
+Use Codex mainly to:
+
+Flesh out bodies of MonoBehaviour classes you’ve already created.
+
+Implement functions inside existing .cs files, not replace entire files unless a branch explicitly says so.
+
+When you prompt Codex, always paste:
+
+The exact file content,
+
+The relevant branch snippet from QS Branches.txt,
+
+The relevant pieces from QS Difficulty increments.txt if the code touches difficulty.
+
+This keeps Codex from rewriting unrelated things and keeps each change scoped.
+
+G. Branch 1 success checklist
+
+Branch 1 is fully complete when:
+
+ Unity 6 project Neon_QuantumSlice exists and opens with no errors.
+
+ URP package is installed, and URP_2D_QuantumSlice is assigned in both Graphics and Quality. 
+Unity Documentation
++1
+
+ Folder structure under Assets/_Project and Assets/QuantumSlice matches the spec. 
+
+QS Branches
+
+ Scenes: QS_Bootstrap, QS_Menu, QS_Main exist under _Project/Scenes.
+
+ QS_Main has QuantumSliceRoot, WorldRoot, UIRoot empty GOs.
+
+ Main Camera is orthographic, Scene in 2D view.
+
+ VS Code opens QS_Dummy.cs from the right folder and recognizes Unity
+
+
+BRANCH 2 – Resolution, Orientation, Canvas Rules (DETAILED)
+
+Goal:
+Make Quantum Slice a portrait, 1080×1920-anchored, HD neon game with predictable UI behavior on any phone. This branch touches:
+
+Player orientation settings
+
+Game View presets
+
+The one true Canvas layout for all later HUD/menus
+
+Basic conventions (namespaces, where UI scripts live)
+
+No Codex heavy lifting here; this is mostly Unity clicking + a tiny stub script.
+
+2.A – Player Settings: Mobile Portrait Only
+
+Open Unity → File → Build Settings…
+
+Make sure Android is selected (or iOS later; Android now is fine). Click Switch Platform if needed.
+
+Go to Edit → Project Settings… → Player.
+
+Under Resolution and Presentation (or similar in Unity 6):
+
+Default Orientation: set to Portrait.
+
+Untick Landscape Left/Right for now (we can re-enable later if you ever support rotation).
+
+Keep Portrait Upside Down disabled for now (safer with notches).
+
+Now the game “identity” is portrait-first.
+
+2.B – Game View Preset: 1080×1920 HD
+
+Open QS_Main scene.
+
+Open the Game window.
+
+In the resolution dropdown (probably says “Free Aspect”):
+
+Click the little “+” icon → choose Fixed Resolution.
+
+Width: 1080, Height: 1920, Label: 1080x1920_Portrait.
+
+Select this new preset.
+
+This lets you always see exactly how it will frame on your design resolution.
+
+2.C – The Main Canvas under UIRoot
+
+We decided in Branch 1 that QS_Main has QuantumSliceRoot / WorldRoot / UIRoot. Now we put the Canvas under UIRoot.
+
+In Hierarchy, open QS_Main:
+
+QuantumSliceRoot
+
+WorldRoot
+
+UIRoot
+
+Right-click on UIRoot → UI → Canvas.
+
+Rename Canvas to: QS_MainCanvas.
+
+Still under UIRoot.
+
+With QS_MainCanvas selected, set:
+
+Render Mode: Screen Space - Camera
+
+Render Camera: drag the Main Camera here.
+
+Pixel Perfect: On.
+
+Sorting Layer / Order: leave default for now (UI will always be on top).
+
+Unity will auto-create an EventSystem (keep it in root; you don’t need to touch it).
+
+This Canvas is the root for all HUD and in-game menus in QS_Main.
+
+2.D – Canvas Scaler: Global UI Scaling Rules
+
+With QS_MainCanvas selected, find / add Canvas Scaler component.
+
+Configure it:
+
+UI Scale Mode: Scale With Screen Size
+
+Reference Resolution:
+
+X: 1080
+
+Y: 1920
+
+Screen Match Mode: Match Width Or Height
+
+Match: 0.5 (balanced – UI scales proportionally for weird aspect ratios).
+
+Reference Pixels Per Unit: leave at 100 (standard; we can tweak later if we want different feel).
+
+This means: all UI is designed as if the screen is 1080×1920; Unity rescales automatically to fit 9:16 / tall phones.
+
+2.E – Safe Area Root & Layer Structure
+
+We want future branches to know where HUD/menu stuff goes just from reading a .txt.
+
+Under QS_MainCanvas:
+
+Create an empty UI object:
+
+Right-click QS_MainCanvas → Create Empty
+
+Rename to: SafeAreaRoot
+
+Ensure it has a RectTransform.
+
+Set SafeAreaRoot RectTransform:
+
+Anchor Min: (0, 0)
+
+Anchor Max: (1, 1)
+
+Pivot: (0.5, 0.5)
+
+Pos X/Y: 0
+
+Width/Height: 0 (this means “stretch full”, that’s correct)
+
+Under SafeAreaRoot, create two more empty UI objects:
+
+HUDRoot
+
+OverlayRoot
+
+For both (HUDRoot and OverlayRoot):
+
+Anchor Min (0, 0), Anchor Max (1, 1), Pivot (0.5, 0.5), Pos (0,0), Size (0,0).
+
+Meaning for future branches:
+
+Anything that belongs to in-game HUD (score, combo, bars) goes under HUDRoot.
+
+Anything that is full-screen overlays (pause menu, game over dialog) goes under OverlayRoot.
+
+Later, Branch 20 will fill these with actual UI.
+
+2.F – Namespace + UI Script Location Convention
+
+To make Codex prompts predictable, we set global conventions here:
+
+All Quantum Slice scripts live under the root namespace QuantumSlice.
+
+Subfolders may use sub-namespaces:
+
+QuantumSlice.Core for global managers
+
+QuantumSlice.UI for UI scripts
+
+QuantumSlice.Gameplay for gameplay, etc.
+
+For UI utilities (like safe area, HUD wiring), scripts live in:
+
+Assets/QuantumSlice/Scripts/UI
+
+And use:
+
+namespace QuantumSlice.UI
+{
+    // types here
+}
+
+
+We’ll remind branches later, but this is the canonical rule here.
+
+2.G – Create Safe Area Stub Script (no logic yet)
+
+We’ll properly handle notches later, but we define the API & location now so all branches know it exists.
+
+In Project → QuantumSlice/Scripts/UI, create C# script: QSSafeArea.cs.
+
+Open it in VS Code and set:
+
+using UnityEngine;
+
+namespace QuantumSlice.UI
+{
+    /// <summary>
+    /// Branch 20 will implement:
+    /// - Apply Screen.safeArea to this RectTransform
+    /// - Handle orientation changes (if we ever enable them)
+    /// For now this is just a marker so future branches know
+    /// SafeAreaRoot will be driven by this.
+    /// </summary>
+    [RequireComponent(typeof(RectTransform))]
+    public class QSSafeArea : MonoBehaviour
+    {
+        // TODO: Implement in Branch 20 (HUD & UI behavior).
+    }
+}
+
+
+Back in Unity, select SafeAreaRoot and:
+
+Click Add Component → QSSafeArea.
+
+Now any branch reading the txt can assume:
+
+SafeAreaRoot exists under QS_MainCanvas.
+
+QSSafeArea will eventually clamp it to Screen.safeArea.
+
+HUD & Overlay will always live inside the safe zone.
+
+We are not asking Codex to implement this yet → no risk of it over-writing later.
+
+2.H – Branch 2 Success Checklist
+
+Branch 2 is fully complete when:
+
+ Player default orientation is Portrait, others disabled.
+
+ Game view has a 1080x1920_Portrait resolution preset and is selected.
+
+ QS_MainCanvas exists under UIRoot, Screen Space – Camera, Main Camera assigned.
+
+ Canvas Scaler = Scale With Screen Size, ref 1080×1920, Match 0.5.
+
+ SafeAreaRoot → HUDRoot, OverlayRoot hierarchy exists, all full-stretch RectTransforms.
+
+ QSSafeArea.cs exists in QuantumSlice/Scripts/UI with just the stub and is attached to SafeAreaRoot.
+
+ No console errors
+
+
+BRANCH 3 – SCENE & WORLD SKELETON (QS_BOOTSTRAP, QS_MENU, QS_MAIN)
+
+GOAL
+Set up the scene skeleton and world framing rules so every later branch knows:
+
+* which scene does what
+* where core objects live
+* how world space is framed for 1080×1920 portrait
+
+ASSUMPTIONS
+
+* Branch 1 & 2 are done.
+* Project: Neon_QuantumSlice
+* Folders: `_Project/Scenes`, `QuantumSlice/Scripts`, etc. already exist.
+* Scenes `QS_Bootstrap`, `QS_Menu`, `QS_Main` already created but mostly empty.
+
+---
+
+1. SCENE ROLES (HIGH-LEVEL CONTRACT)
+
+---
+
+QS_Bootstrap
+
+* Responsibility: startup only.
+* Loads player settings, future hub, THEN loads QS_Menu.
+* No gameplay.
+
+QS_Menu
+
+* Responsibility: main menu for Quantum Slice.
+* Will later have buttons: Play, Settings, etc.
+* Loads QS_Main when starting a run.
+
+QS_Main
+
+* Responsibility: actual gameplay.
+* Contains world, camera, gameplay scripts, in-game UI.
+
+From this branch onward, every other branch assumes:
+
+* There is exactly ONE main gameplay scene: `_Project/Scenes/QS_Main.unity`
+* Boot and Menu are separate, not mixing logic.
+
+---
+
+2. QS_BOOTSTRAP – MINIMAL STARTUP SCENE
+
+---
+
+2.1 Open `_Project/Scenes/QS_Bootstrap.unity`.
+
+2.2 Hierarchy cleanup
+
+* Delete any default objects except Main Camera.
+* Ensure the Hierarchy contains:
+
+  * Main Camera
+  * Directional Light (if present, you can leave it for now)
+  * (we will add a single root object)
+
+2.3 Create root object
+
+* Right click in Hierarchy → Create Empty
+* Name: `BootstrapRoot`
+* Reset Transform (Position 0,0,0; Rotation 0; Scale 1,1,1)
+
+2.4 Create script folder
+
+* In Project window, under: `QuantumSlice/Scripts/Core`
+* If `Core` doesn’t exist yet, create it.
+
+2.5 Create script: `QS_Bootstrap.cs`
+
+* Location: `Assets/QuantumSlice/Scripts/Core/QS_Bootstrap.cs`
+
+2.6 Paste this code:
+
+```csharp
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace QuantumSlice.Core
+{
+    /// <summary>
+    /// Entry point for Quantum Slice.
+    /// - Used only in QS_Bootstrap scene.
+    /// - On start, performs any one-time setup (if needed)
+    ///   then loads QS_Menu.
+    /// </summary>
+    public class QS_Bootstrap : MonoBehaviour
+    {
+        [SerializeField]
+        string menuSceneName = "QS_Menu";
+
+        void Awake()
+        {
+            // In the future, we can:
+            // - Init save system
+            // - Init hub / analytics, etc.
+            // For now, just load the menu.
+            LoadMenu();
+        }
+
+        void LoadMenu()
+        {
+            if (string.IsNullOrEmpty(menuSceneName))
+            {
+                Debug.LogError("[QS_Bootstrap] Menu scene name is not set.");
+                return;
+            }
+
+            SceneManager.LoadScene(menuSceneName);
+        }
+    }
+}
+```
+
+2.7 Attach script
+
+* Select `BootstrapRoot` in Hierarchy.
+* Add Component → `QS_Bootstrap`.
+
+2.8 Set active scene order
+
+* File → Build Settings…
+* Ensure scenes in list (in this order):
+
+  * `QS_Bootstrap` at index 0
+  * `QS_Menu` at index 1
+  * `QS_Main` at index 2
+* Press “Set as Startup Scene” if Unity 6 has that; otherwise, having `QS_Bootstrap` as index 0 is enough.
+
+RESULT: Boot scene just auto-loads QS_Menu at startup.
+
+---
+
+3. QS_MENU – BASIC MENU SHELL
+
+---
+
+3.1 Open `_Project/Scenes/QS_Menu.unity`.
+
+3.2 Clean Hierarchy
+
+* Keep Main Camera. Delete other default objects except EventSystem if already created.
+* Hierarchy should contain:
+
+  * Main Camera
+  * (we will add root + canvas)
+
+3.3 Create root object
+
+* Create Empty → name: `QS_MenuRoot`.
+* Reset Transform.
+
+3.4 Create menu Canvas
+
+* Right-click Hierarchy → UI → Canvas.
+* Rename Canvas: `QS_MenuCanvas`.
+* Set it under: `QS_MenuRoot` (drag it as child).
+
+3.5 Configure Canvas (similar to QS_MainCanvas rules)
+
+* Render Mode: `Screen Space - Camera`
+* Render Camera: Main Camera
+* Pixel Perfect: On
+* Add/confirm Canvas Scaler:
+
+  * UI Scale Mode: `Scale With Screen Size`
+  * Reference Resolution: 1080 x 1920
+  * Match: 0.5
+* RectTransform: stretch full (default is fine).
+
+3.6 Create simple layout roots (for future branches)
+Under `QS_MenuCanvas`:
+
+* Create Empty (UI) → name: `MenuSafeAreaRoot`
+
+  * Anchors: Min (0,0), Max (1,1)
+  * Pivot: (0.5,0.5)
+  * Pos: (0,0), Size: (0,0)
+
+Under `MenuSafeAreaRoot`:
+
+* Create Empty (UI) → name: `MenuButtonsRoot`
+
+  * Anchors: Min (0,0), Max (1,1)
+  * Pivot: (0.5,0.5), Pos: (0,0), Size: (0,0)
+
+We are not styling yet; we’re just giving future branches a known place for menu UI.
+
+3.7 Create script: `QS_MenuController.cs`
+
+* Location: `QuantumSlice/Scripts/UI/QS_MenuController.cs`
+
+3.8 Paste this code:
+
+```csharp
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace QuantumSlice.UI
+{
+    /// <summary>
+    /// Controls the Quantum Slice menu.
+    /// For now:
+    /// - Provides a public method to start the game (load QS_Main).
+    /// Future branches will:
+    /// - Wire buttons
+    /// - Add settings / other neon games entries.
+    /// </summary>
+    public class QS_MenuController : MonoBehaviour
+    {
+        [SerializeField]
+        string mainSceneName = "QS_Main";
+
+        public void StartGame()
+        {
+            if (string.IsNullOrEmpty(mainSceneName))
+            {
+                Debug.LogError("[QS_MenuController] Main scene name not set.");
+                return;
+            }
+
+            SceneManager.LoadScene(mainSceneName);
+        }
+    }
+}
+```
+
+3.9 Attach script
+
+* Select `QS_MenuRoot`.
+* Add Component → `QS_MenuController`.
+
+3.10 Temporary test button (optional but useful)
+
+* Under `MenuButtonsRoot`:
+
+  * Right-click → UI → Button (TextMeshPro) or Button.
+  * Name: `StartButton`.
+  * Position it roughly center.
+* Select `StartButton` → in Button component OnClick:
+
+  * Drag `QS_MenuRoot` into the object slot.
+  * Choose `QS_MenuController.StartGame`.
+
+Now you can:
+
+* Play from QS_Bootstrap → auto loads QS_Menu → click Start → loads QS_Main.
+
+---
+
+4. QS_MAIN – ROOT OBJECTS & CAMERA RULES
+
+---
+
+4.1 Open `_Project/Scenes/QS_Main.unity`.
+
+4.2 Verify Hierarchy
+Should have (from previous branches):
+
+* Main Camera
+* QuantumSliceRoot
+
+  * WorldRoot
+  * UIRoot
+
+    * QS_MainCanvas
+
+      * SafeAreaRoot
+
+        * HUDRoot
+        * OverlayRoot
+
+If anything is missing, recreate it exactly with these names.
+
+4.3 Create logical sub-roots under WorldRoot
+
+Under `WorldRoot`, create these empty GameObjects:
+
+* `PlayAreaRoot`
+* `EffectsRoot`
+* `DebugRoot`
+
+All with zeroed Transforms (Position 0,0,0; Rotation 0; Scale 1,1,1).
+
+Meaning:
+
+* `PlayAreaRoot`: all gameplay objects (shapes, portals, etc.).
+* `EffectsRoot`: VFX-only helpers not tied to gameplay logic.
+* `DebugRoot`: gizmo/visualizer-only objects.
+
+4.4 Camera framing convention
+
+We define a simple world unit system for now:
+
+* Orthographic Size (Camera) = 5
+  → World vertical span = 10 units (top +5, bottom -5 in camera space).
+* Later, we will position the camera so the **play area** is within this.
+
+For now:
+
+* Select Main Camera in `QS_Main`.
+* Ensure:
+
+  * Projection: Orthographic
+  * Size: 5
+  * Position: (0, 0, -10)
+  * Rotation: (0, 0, 0)
+
+We will refine exact world bounds and spawn/danger lines in a later branch dedicated to gameplay layout. For now, we just enforce a consistent, known starting point.
+
+4.5 Tagging and layers (basic setup)
+
+We don’t fully define layers yet (that’s for a later gameplay branch), but we set intentions:
+
+* Tags:
+
+  * Leave default tags alone for now; we’ll add `Shape`, `Portal`, etc. later when actually used.
+* Layers:
+
+  * Keep default layer on everything for now; we’ll introduce specific layers (e.g., `Shapes`, `UI_IgnoreRaycast`) as part of the gameplay/optimization branches.
+
+The important part: every later branch will know that **WorldRoot / PlayAreaRoot** is where gameplay objects must be parented.
+
+---
+
+5. TEST FLOW – FROM BOOT TO MAIN
+
+---
+
+5.1 Open `_Project/Scenes/QS_Bootstrap.unity`.
+
+5.2 Press Play.
+Expected behavior:
+
+* The game starts in QS_Bootstrap.
+* `QS_Bootstrap` instantly loads `QS_Menu`.
+* You see QS_Menu scene, with a basic button (if you created it).
+* Clicking “Start” button calls `QS_MenuController.StartGame` and loads `QS_Main`.
+* In `QS_Main`, you see the dark background with centered camera and QS_MainCanvas UI roots (empty).
+
+If this works with no console errors, Branch 3 skeleton is solid.
+
+---
+
+6. BRANCH 3 SUCCESS CHECKLIST
+
+---
+
+* [ ] Scene roles defined: QS_Bootstrap (startup) → QS_Menu (menu) → QS_Main (gameplay).
+* [ ] `QS_Bootstrap` scene:
+
+  * Contains `BootstrapRoot` with `QS_Bootstrap` script.
+  * On play, loads `QS_Menu`.
+* [ ] `QS_Menu` scene:
+
+  * Has `QS_MenuRoot`, `QS_MenuCanvas`, `MenuSafeAreaRoot`, `MenuButtonsRoot`.
+  * Has `QS_MenuController` attached to `QS_MenuRoot`.
+  * Optional Start button wired to `StartGame()`.
+* [ ] `QS_Main` scene:
+
+  * Has `QuantumSliceRoot / WorldRoot / UIRoot` with `QS_MainCanvas` and SafeArea/HUD/Overlay roots.
+  * Under `WorldRoot` there are `PlayAreaRoot`, `EffectsRoot`, `DebugRoot`.
+  * Main Camera is Orthographic, Size 5, at (0,0,-10).
+* [ ] Build Settings:
+
+  * QS_Bootstrap index 0, QS_Menu index 1, QS_Main index 2.
+* [ ] You can press Play from QS_Bootstrap and reach QS_Main without errors.
+
+END OF BRANCH 3 GUIDE
+
+BRANCH 4 – CAMERA & WORLD FRAMING (PLAYFIELD GEOMETRY V1)
+
+GOAL
+Lock in Quantum Slice’s **world coordinate system**, **camera framing**, and **world bounds** so every later branch knows exactly:
+
+* Where shapes spawn
+* Where they can be cut
+* Where they “leak” and die
+* How wide the playfield is
+* Where lanes are
+
+This branch establishes the **single source of truth** for geometry via a config script and gizmos.
+
+ASSUMPTIONS
+
+* Branch 1–3 done (project, URP, scenes, Canvas roots).
+* In `QS_Main` you have:
+
+  * `QuantumSliceRoot`
+
+    * `WorldRoot`
+
+      * `PlayAreaRoot`
+      * `EffectsRoot`
+      * `DebugRoot`
+    * `UIRoot` (with `QS_MainCanvas` etc.)
+
+---
+
+1. DESIGN CONSTANTS – WORLD COORDINATE CONTRACT
+
+---
+
+We define numeric rules all later branches must obey:
+
+CAMERA
+
+* Projection: Orthographic
+* Size: **5**
+
+  * Visible vertical range in camera space: **y ∈ [-5, +5]**
+
+HORIZONTAL SPAN (1080×1920 → 9:16)
+
+* Approx horizontal half-extent ≈ 5 * (1080/1920) ≈ **2.8**
+* We define a slightly wider “safe” bounding width: **±3 units**.
+
+VERTICAL LINES
+
+* **Top of view**: `topVisibleY = +5`
+* **Bottom of view**: `bottomVisibleY = -5`
+
+We set:
+
+* **Danger line (where leaks happen)**: `dangerLineY = -5`
+* **Spawn line (where shapes are created)**: `spawnLineY = +7`
+* **Kill line (cleanup below screen)**: `killLineY = -6`
+
+So:
+
+* **H = spawnLineY - dangerLineY = 7 - (-5) = 12** units
+  → matches the difficulty file’s assumption (T_impact = 12 / v).
+
+LANES (for spawner)
+
+* 3 basic lanes centered at:
+
+  * `laneX = [-2.0, 0.0, +2.0]`
+* Horizontal limits:
+
+  * `leftLimitX = -3.0`
+  * `rightLimitX = +3.0`
+
+Every gameplay system later (spawner, difficulty, patterns) must use these numbers or read them from the config script.
+
+---
+
+2. CAMERA SETUP IN QS_MAIN
+
+---
+
+2.1 Open `_Project/Scenes/QS_Main.unity`.
+
+2.2 Select **Main Camera**:
+
+* Projection: `Orthographic`
+* Size: **5**
+* Position: `(0, 0, -10)`
+* Rotation: `(0, 0, 0)`
+* Background color: very dark blue/teal (e.g., RGB around 5/10/20) – exact color doesn’t matter; we’ll layer background sprites later.
+
+(This confirms and locks what you set in earlier branches.)
+
+---
+
+3. BACKGROUND ROOT & SIMPLE BACKDROP
+
+---
+
+We create a scalable background quad so you can see something nice instead of the empty default color.
+
+3.1 Under `WorldRoot`, create:
+
+* Empty GO → name: `BackgroundRoot`
+* Reset Transform to (0,0,0).
+
+3.2 Create background quad:
+
+* Right-click `BackgroundRoot` → **Create → 2D Object → Sprite → Square** (or similar).
+* Rename it: `BackgroundQuad`.
+* Reset Transform.
+
+3.3 Scale background:
+
+* Scale X: **8** (covers ±4, more than camera’s ±2.8)
+* Scale Y: **12** (covers ±6, more than camera’s ±5)
+* Position: `(0, 0, 0)`
+
+3.4 Sorting Layer:
+
+* Open **Edit → Project Settings → Tags and Layers → Sorting Layers**.
+* Add a new sorting layer: `Background`.
+* Assign `BackgroundQuad`’s SpriteRenderer to `Background` layer.
+
+We leave shapes/gameplay on `Default` for now; UI is handled by Canvas.
+
+---
+
+4. PLAYFIELD CONFIG SCRIPT (SOURCE OF TRUTH)
+
+---
+
+We create a config MonoBehaviour that stores all the design constants and draws gizmos.
+
+4.1 In Project window, go to:
+`Assets/QuantumSlice/Scripts/Core`
+
+4.2 Create new C# script: `QS_PlayfieldConfig.cs`
+
+4.3 Paste:
+
+```csharp
+using UnityEngine;
+
+namespace QuantumSlice.Core
+{
+    /// <summary>
+    /// Single source of truth for Quantum Slice world geometry.
+    /// All spawn/danger logic, lanes, and bounds MUST read values from here.
+    /// Attach this to PlayAreaRoot in QS_Main.
+    /// </summary>
+    [ExecuteAlways]
+    public class QS_PlayfieldConfig : MonoBehaviour
+    {
+        [Header("Camera")]
+        [SerializeField] Camera targetCamera;
+        [SerializeField] float cameraOrthoSize = 5f;
+
+        [Header("Horizontal Bounds")]
+        [SerializeField] float leftLimitX = -3f;
+        [SerializeField] float rightLimitX = 3f;
+
+        [Header("Lanes (world X positions)")]
+        [SerializeField] float[] laneX = { -2f, 0f, 2f };
+
+        [Header("Vertical Lines")]
+        [SerializeField] float topVisibleY = 5f;
+        [SerializeField] float bottomVisibleY = -5f;
+        [SerializeField] float spawnLineY = 7f;
+        [SerializeField] float dangerLineY = -5f;
+        [SerializeField] float killLineY = -6f;
+
+        public float LeftLimitX => leftLimitX;
+        public float RightLimitX => rightLimitX;
+        public float[] LaneX => laneX;
+        public float SpawnLineY => spawnLineY;
+        public float DangerLineY => dangerLineY;
+        public float KillLineY => killLineY;
+
+        void OnValidate()
+        {
+            if (targetCamera == null)
+            {
+                targetCamera = Camera.main;
+            }
+
+            if (targetCamera != null)
+            {
+                if (!Mathf.Approximately(targetCamera.orthographicSize, cameraOrthoSize))
+                {
+                    targetCamera.orthographicSize = cameraOrthoSize;
+                }
+            }
+        }
+
+        void OnDrawGizmos()
+        {
+            // Draw vertical bounds
+            Gizmos.color = new Color(0.2f, 0.2f, 1f, 0.5f);
+            Gizmos.DrawLine(new Vector3(leftLimitX, topVisibleY, 0f), new Vector3(leftLimitX, bottomVisibleY, 0f));
+            Gizmos.DrawLine(new Vector3(rightLimitX, topVisibleY, 0f), new Vector3(rightLimitX, bottomVisibleY, 0f));
+
+            // Spawn line
+            Gizmos.color = new Color(0f, 1f, 0f, 0.6f);
+            Gizmos.DrawLine(new Vector3(leftLimitX, spawnLineY, 0f), new Vector3(rightLimitX, spawnLineY, 0f));
+
+            // Danger line
+            Gizmos.color = new Color(1f, 0.4f, 0f, 0.9f);
+            Gizmos.DrawLine(new Vector3(leftLimitX, dangerLineY, 0f), new Vector3(rightLimitX, dangerLineY, 0f));
+
+            // Kill line
+            Gizmos.color = new Color(1f, 0f, 0f, 0.6f);
+            Gizmos.DrawLine(new Vector3(leftLimitX, killLineY, 0f), new Vector3(rightLimitX, killLineY, 0f));
+
+            // Lane markers
+            Gizmos.color = new Color(0f, 1f, 1f, 0.7f);
+            if (laneX != null)
+            {
+                foreach (float x in laneX)
+                {
+                    Gizmos.DrawLine(new Vector3(x, bottomVisibleY, 0f), new Vector3(x, topVisibleY, 0f));
+                }
+            }
+        }
+    }
+}
+```
+
+4.4 Attach config:
+
+* In `QS_Main` Hierarchy, select `PlayAreaRoot`.
+* Add Component → `QS_PlayfieldConfig`.
+* Drag **Main Camera** into `targetCamera` field.
+* Check that laneX = [-2, 0, 2], left/right = -3/+3, spawn/danger/kill lines match numbers above.
+
+Now, any Codex branch that needs geometry should **read from QS_PlayfieldConfig** and NOT hardcode its own numbers.
+
+---
+
+5. WORLD BOUNDS COLLIDERS
+
+---
+
+We add trigger colliders that later gameplay can hook into for “leak” / cleanup.
+
+5.1 Under `PlayAreaRoot`, create Empty GO:
+
+* Name: `WorldBounds`
+* Reset Transform.
+
+5.2 Under `WorldBounds`, create 4 empty children:
+
+* `Bound_Left`
+* `Bound_Right`
+* `Bound_Top`
+* `Bound_Bottom`
+
+All with position (0,0,0) initially.
+
+5.3 Configure each:
+
+WORLD WIDTH we use for colliders:
+
+* `width = rightLimitX - leftLimitX = 6` units.
+
+a) `Bound_Left`
+
+* Position: `(leftLimitX - 0.25f, 0, 0)` → `(-3.25, 0, 0)`
+* Add Component → `BoxCollider2D`
+* Size: `(0.5, 14)` so it spans well past spawn/kill lines.
+* Is Trigger: **true** (we just detect out-of-bounds; we don’t want physical bounces).
+
+b) `Bound_Right`
+
+* Position: `(rightLimitX + 0.25f, 0, 0)` → `(3.25, 0, 0)`
+* BoxCollider2D, Size `(0.5, 14)`, Is Trigger = true.
+
+c) `Bound_Top`
+
+* Position: `(0, spawnLineY + 0.5f, 0)` → `(0, 7.5, 0)`
+* BoxCollider2D, Size `(width + 1, 1)` e.g. `(7, 1)`
+* Is Trigger = true.
+* (Later we can use this to clean shapes that accidentally go upward.)
+
+d) `Bound_Bottom`
+
+* Position: `(0, killLineY - 0.25f, 0)` → `(0, -6.25, 0)`
+* BoxCollider2D, Size `(width + 1, 1)` e.g. `(7, 1)`
+* Is Trigger = true.
+
+OPTIONAL TAGS (for later branches):
+
+* Add Tags in Project Settings:
+
+  * `QS_LeakZone`
+  * `QS_KillZone`
+* Assign:
+
+  * `Bound_Bottom` tag: `QS_LeakZone` (leaks / failures).
+  * `Bound_Top` tag: `QS_KillZone` (cleanup).
+
+We won’t use them yet, but the tags are helpful later.
+
+---
+
+6. DEBUG VISUAL CHECK
+
+---
+
+6.1 Open `QS_Main` Scene.
+
+6.2 Ensure **Gizmos** are enabled in Scene view.
+
+6.3 Select `PlayAreaRoot`:
+
+* You should see:
+
+  * Vertical lines at x = -3 and x = +3 (blue-ish).
+  * A green horizontal line at y = 7 (spawn).
+  * An orange line at y = -5 (danger).
+  * A red line at y = -6 (kill).
+  * Cyan vertical lane lines at x = -2, 0, +2.
+
+6.4 Frame the camera on the play area:
+
+* With Main Camera selected, in Scene view click “Align View to Selected” if needed.
+* Press Play (starting from QS_Bootstrap → QS_Menu → QS_Main).
+* In Game view (1080×1920 preset), you should see the background quad fill the screen, nothing else yet.
+
+---
+
+7. BRANCH 4 SUCCESS CHECKLIST
+
+---
+
+* [ ] Main Camera in QS_Main: orthographic, size 5, at (0,0,-10).
+* [ ] `BackgroundRoot/BackgroundQuad` exists, scaled to cover full view, on Sorting Layer “Background”.
+* [ ] `QS_PlayfieldConfig.cs` exists under `QuantumSlice/Scripts/Core` and is attached to `PlayAreaRoot`.
+* [ ] Config fields:
+
+  * leftLimitX = -3, rightLimitX = +3
+  * laneX = [-2, 0, +2]
+  * topVisibleY = +5, bottomVisibleY = -5
+  * spawnLineY = +7, dangerLineY = -5, killLineY = -6
+* [ ] Gizmos show lanes and lines exactly in the Scene view.
+* [ ] `WorldBounds` exists with 4 BoxCollider2D children (all triggers) aligned to limits/lines.
+* [ ] Optional tags `QS_LeakZone` and `QS_KillZone` created and assigned to bottom/top bounds.
+* [ ] No Console errors when entering Play from QS_Bootstrap and reaching QS_Main.
+
+END OF BRANCH 4 GUIDE
+
+
+BRANCH 5 – INPUT ROUTER (ABSTRACT TOUCH/MOUSE LAYER)
+
+GOAL
+Create a single, clean input layer that turns **mouse + touch** into the same abstract events:
+
+* “Pointer started” (begin slice)
+* “Pointer moved” (update slice)
+* “Pointer ended/cancelled” (complete slice)
+
+Nothing in gameplay talks to `Input.GetMouseButton` or `Input.touches` directly. Everything goes through this router.
+
+ASSUMPTIONS
+
+* Branch 1–4 done (project, URP, scenes, playfield config).
+* `QS_Main` has `QuantumSliceRoot / WorldRoot / UIRoot` and `QS_PlayfieldConfig` on `PlayAreaRoot`.
+* We are in single-finger mode for now (no multi-slice support yet).
+
+---
+
+1. RESPONSIBILITY OF THE INPUT ROUTER
+
+---
+
+The input router must:
+
+1. **Unify devices**
+
+   * Editor / PC: left mouse button drag.
+   * Mobile: primary finger drag.
+   * Same output API for both.
+
+2. **Provide clean events**
+
+   * “PointerDown” with initial position.
+   * “PointerMove” with current position (continuous).
+   * “PointerUp/Cancel” with final position + reason.
+
+3. **Convert positions**
+
+   * Screen coordinates → world coordinates using the Main Camera.
+   * Clamp X to playfield horizontal bounds (from `QS_PlayfieldConfig`).
+   * Optionally clamp Y into a useful range (e.g., don’t go far above spawn line).
+
+4. **Respect UI**
+
+   * Ignore input that starts on UI elements (so pressing buttons doesn’t spawn slices).
+
+5. **Be easy to subscribe to**
+
+   * Later systems (Slice rendering in Branch 6–7) should be able to “subscribe” to events with minimal wiring.
+
+---
+
+2. WHERE IT LIVES
+
+---
+
+SCENE HIERARCHY (QS_Main)
+
+* `QuantumSliceRoot`
+
+  * `WorldRoot`
+
+    * `PlayAreaRoot` (has `QS_PlayfieldConfig`)
+    * `InputRoot`  ← NEW
+    * `BackgroundRoot`
+    * `EffectsRoot`
+    * `DebugRoot`
+  * `UIRoot`
+
+    * `QS_MainCanvas`
+
+      * `SafeAreaRoot`
+
+        * `HUDRoot`
+        * `OverlayRoot`
+
+SCRIPT FILE
+
+* Path: `Assets/QuantumSlice/Scripts/Input/QS_InputRouter.cs`
+* Namespace: `QuantumSlice.Input`
+
+Attach `QS_InputRouter` to the **`InputRoot`** GameObject.
+
+`QS_InputRouter` needs references to:
+
+* Main Camera (for Screen → World conversion)
+* `QS_PlayfieldConfig` (for horizontal bounds)
+
+---
+
+3. API DESIGN (WHAT THE CODE SHOULD EXPOSE)
+
+---
+
+Think of `QS_InputRouter` as a small event hub.
+
+EVENT TYPES (conceptual, not code):
+
+* **PointerStartEvent**
+
+  * Contains:
+
+    * `worldPosition` (Vector2)
+    * `screenPosition` (Vector2)
+    * `pointerId` (int: 0 for mouse, fingerId for touch)
+    * `isOverUI` (bool)
+    * `timestamp` (float, Time.time)
+
+* **PointerMoveEvent**
+
+  * Contains:
+
+    * `worldPosition`
+    * `screenPosition`
+    * `pointerId`
+    * `timestamp`
+
+* **PointerEndEvent**
+
+  * Contains:
+
+    * `worldPosition`
+    * `screenPosition`
+    * `pointerId`
+    * `endReason` (enum: Completed, Cancelled, Lost)
+    * `timestamp`
+
+PUBLIC INTERFACE (in words):
+
+* A way for other scripts to **subscribe** to these three events. For example:
+
+  * A slice controller in Branch 6–7 subscribes to Start/Move/End and uses worldPosition to draw lines.
+
+* Optional utility methods:
+
+  * A function that returns whether input is currently active (`HasActivePointer`).
+  * A function that exposes the **current active pointer’s trajectory** if needed later (not required for this branch).
+
+Implementation note for Codex later: use C# events or `System.Action`-style callbacks; keep them lightweight.
+
+---
+
+4. INPUT BEHAVIOR RULES
+
+---
+
+4.1 General behavior
+
+* Only **one active pointer** at a time is supported in v1.
+
+  * First valid down → become “active pointer”.
+  * Ignore additional fingers/mouse clicks until the active one ends.
+
+* “Valid” pointer:
+
+  * Not starting over UI.
+  * In the **playfield vertical band** (e.g., between `bottomVisibleY` and `spawnLineY + small buffer`).
+  * X clamped to `[leftLimitX, rightLimitX]`.
+
+4.2 Mouse (Editor / Desktop)
+
+* Detect left mouse button:
+
+  * On press → PointerStartEvent with pointerId = 0.
+  * While held → PointerMoveEvent each frame, if position changed beyond a small threshold.
+  * On release → PointerEndEvent with endReason = Completed.
+
+* Position conversion:
+
+  * Use current Main Camera to convert Screen → World.
+  * Clamp world X to limits from `QS_PlayfieldConfig`.
+
+4.3 Touch (Device)
+
+* Use primary touch only (finger with lowest index).
+
+* On touch phase `Began`:
+
+  * Check if this finger is over UI. If so → ignore.
+  * If not ignored and no active pointer yet → become active pointer; emit PointerStartEvent.
+
+* On touch phase `Moved` / `Stationary` for the active pointer:
+
+  * Each frame while moving → emit PointerMoveEvent (with throttling if needed).
+
+* On touch phase `Ended` / `Canceled` for active pointer:
+
+  * Emit PointerEndEvent with appropriate endReason.
+  * Clear active pointer.
+
+4.4 UI Blocking
+
+* Before accepting a PointerStart:
+
+  * Ask EventSystem if the pointer is over a UI element.
+  * If yes → set `isOverUI = true` and ignore this pointer for slice purposes (do not become active pointer).
+
+---
+
+5. INTEGRATION WITH PLAYFIELD GEOMETRY
+
+---
+
+`QS_InputRouter` should **read** from `QS_PlayfieldConfig` instead of hardcoding magic numbers:
+
+* To clamp horizontal positions:
+
+  * use `LeftLimitX` and `RightLimitX`.
+
+* For vertical constraints:
+
+  * optional: clamp Y between `bottomVisibleY` and `spawnLineY`.
+
+Practical rules:
+
+* Any world position from Screen → World:
+
+  * `worldX = clamp(worldX, LeftLimitX, RightLimitX)`
+  * `worldY` can be clamped if needed to keep interactions inside the view.
+
+This guarantees that all slices happen within the visible play area, matching the difficulty math assumptions (H = 12 units from spawn to danger).
+
+---
+
+6. HOW FUTURE BRANCHES WILL USE THIS
+
+---
+
+Branch 6 – Neon Line Rendering
+
+* Will attach a “Slice Line Controller” script that subscribes to PointerStart/Move/End:
+
+  * On Start → spawn a line object at `worldPosition`.
+  * On Move → update line endpoints / points.
+  * On End → finalize or destroy line.
+
+Branch 7 – Freehand Slicing
+
+* Will extend the slice logic:
+
+  * Turn PointerMove stream into **list of sampled points**.
+  * Apply **minimum distance** between points and **max points** cap.
+  * Build a “slice data struct” from the recorded path.
+
+Both branches assume:
+
+* Input already unified.
+* `worldPosition` is already clamped and safe.
+* UI clicks don’t spawn slices.
+
+---
+
+7. GUIDELINES FOR USING CODEX ON THIS BRANCH
+
+---
+
+When you ask Codex to implement `QS_InputRouter`:
+
+1. Provide context:
+
+   * The full `QS_InputRouter.cs` skeleton with namespace, class name, and serialized fields (camera reference, `QS_PlayfieldConfig` reference).
+   * A short excerpt from this Branch 5 guide describing:
+
+     * events it must expose
+     * constraints (single active pointer, UI blocking, clamping via `QS_PlayfieldConfig`).
+
+2. Scope:
+
+   * Ask Codex to **only** fill in:
+
+     * `Awake` / `OnEnable` / `OnDisable` (if needed).
+     * Update loop logic for mouse & touch.
+     * The event invocation logic.
+
+   * Tell it explicitly **not to modify**:
+
+     * Any other scripts (e.g., `QS_PlayfieldConfig`, game manager, etc.).
+     * Any scene setup (no new Scenes, no PlayerSettings).
+
+3. Testing prompt:
+
+   * After implementation, create a tiny debug script (for example, `QS_InputDebugLogger`) that subscribes to the events and prints them to the Console.
+   * Use Codex to implement only that debug logger, not the router again.
+
+This keeps Codex from rewriting existing logic and confines changes to a single file.
+
+---
+
+8. BRANCH 5 SUCCESS CHECKLIST
+
+---
+
+* [ ] `InputRoot` GameObject exists under `WorldRoot` in `QS_Main`.
+* [ ] `QS_InputRouter.cs` file exists in `QuantumSlice/Scripts/Input` with the correct namespace and serialized references to Main Camera and `QS_PlayfieldConfig`.
+* [ ] Input behavior:
+
+  * Editor: left mouse drag produces Start/Move/End events.
+  * Device: single fingertip drag produces Start/Move/End events.
+  * Starting on UI does **not** produce slice events.
+* [ ] All world positions from the router are clamped to horizontal bounds from `QS_PlayfieldConfig`.
+* [ ] Branch 6 and 7 will be able to use these events without touching low-level input APIs.
+
+END OF BRANCH 5 GUIDE
+
+
+BRANCH 6 – NEON LINE RENDERING (QS_SliceLine PREFAB)
+
+GOAL
+Create a **single, reusable neon slice line prefab** that:
+
+* Renders crisp, HDR neon lines at 1080×1920 with URP
+* Works in world space, aligned to the playfield
+* Has a small controller script that can draw a **static line between two points** for testing
+* Will later be reused by freehand drawing (Branch 7) and gameplay systems
+
+ASSUMPTIONS
+
+* Branch 1–5 are done (project, URP, scenes, playfield config, input router).
+* `QS_PlayfieldConfig` defines world bounds and lanes. 
+* `InputRoot + QS_InputRouter` already exist and can provide world positions when needed. 
+
+---
+
+1. VISUAL GOALS FOR THE NEON LINE
+
+---
+
+The slice line must:
+
+1. **Look razor-sharp** on a 1080×1920 portrait phone.
+2. Use **HDR neon color** so future bloom/post-processing makes it glow.
+3. **Not flicker or jitter** when moving the camera or endpoints.
+4. Be **cheap to render** (few vertices, minimal overdraw).
+
+Practical rules:
+
+* Use a LineRenderer in **world space**, so slice geometry matches shape positions 1:1.
+* Design assumed line width at camera size 5; width must be tuned **in-game** on device, not just in Editor.
+* Sorting: slices must be **above shapes** but **below UI**.
+
+---
+
+2. WHERE THE PREFAB LIVES & SCENE ANCHOR
+
+---
+
+FOLDERS
+
+* Prefab path:
+  `Assets/QuantumSlice/Prefabs/Slicing/QS_SliceLine.prefab`
+
+* Script path for its controller (to be implemented later):
+  `Assets/QuantumSlice/Scripts/Gameplay/QS_SliceLineController.cs` (namespace `QuantumSlice.Gameplay`).
+
+SCENE HIERARCHY (QS_Main)
+
+* Under `WorldRoot`, add a new GameObject:
+
+  * Name: `SlicingRoot`
+  * Purpose: parent for all active slice line instances (later pooling goes here).
+
+Later branches will **instantiate QS_SliceLine as children of SlicingRoot** only. That’s the rule.
+
+---
+
+3. LINE RENDERER CONFIGURATION REQUIREMENTS
+
+---
+
+QS_SliceLine prefab structure:
+
+* Root GameObject: `QS_SliceLine`
+
+  * Components:
+
+    * `LineRenderer` (core visual)
+    * (Later) `QS_SliceLineController` script
+  * Transform:
+
+    * Position: (0,0,0)
+    * Scale: (1,1,1)
+    * Rotation: (0,0,0)
+
+LINE RENDERER SETTINGS (what they must be, not code):
+
+1. **Space & alignment**
+
+   * `Use World Space`: **ON** → the points are full world coordinates.
+   * Alignment: facing the camera (default). This keeps thickness visually consistent.
+
+2. **Width**
+
+   * Set a **constant width** initially, tuned for ortho size 5.
+   * Start test values:
+
+     * `startWidth` ≈ 0.12–0.18 units
+     * `endWidth` = same (no taper yet)
+   * Later we can introduce a **width curve** for taper (fat center, sharper tips), but not in this branch.
+
+3. **Material**
+
+   * Use a URP-compatible, unlit material:
+
+     * Shader type: “Unlit” / “Sprite Unlit” / URP unlit equivalent.
+   * Color: very bright HDR-like color (e.g., cyan/magenta) with high intensity:
+
+     * For example: base color with intensity boosted (Unity’s color picker HDR mode).
+   * No textures for now, solid color only. Texture-based lines can come later.
+
+4. **Corner & cap settings**
+
+   * Corners: **Round**.
+   * Caps: **Round**.
+   * This avoids ugly square ends and looks cleaner on curves.
+
+5. **Shadow & lighting**
+
+   * Receive Shadows: OFF.
+   * Cast Shadows: OFF.
+   * Line is purely emissive/unlit.
+
+6. **Sorting**
+
+   * Create Sorting Layer: `Slices` (Project Settings → Tags and Layers → Sorting Layers).
+   * Set LineRenderer:
+
+     * Sorting Layer: `Slices`
+     * Order in Layer: set high enough to be above shapes (e.g., 10), but leave room for other FX later.
+
+These settings should be documented in the prefab so any AI branch knows how to recreate / check them.
+
+---
+
+4. STATIC LINE TEST BEHAVIOR (WHAT THE CONTROLLER MUST DO)
+
+---
+
+For this branch, we **don’t** wire to input yet; we just need a way to visually validate the line.
+
+`QS_SliceLineController` responsibilities for Branch 6:
+
+1. **Reference the LineRenderer**
+
+   * On Awake/Start, cache a reference to the LineRenderer attached to the same GameObject.
+   * If missing, log an error (no silent failure).
+
+2. **Expose a simple API for other scripts**
+
+   * Functions like:
+
+     * “SetTwoPointLine(worldStart, worldEnd)” – sets position count to 2 and draws a straight line.
+   * No complex logic yet: just direct pass-through to LineRenderer.
+
+3. **Optional debug mode**
+
+   * If a `debugMode` flag is on:
+
+     * On Start, pick two test points within playfield (e.g., lane -2 to lane +2, mid vertical range).
+     * Draw a static line between them.
+   * This lets you place a single QS_SliceLine in the scene and instantly see it without any input code.
+
+Important: **No input logic** inside QS_SliceLineController in this branch. Input remains fully owned by `QS_InputRouter`. Branch 7 will connect them.
+
+---
+
+5. HOW TO VISUALLY VALIDATE CRISPNESS
+
+---
+
+Once the prefab and basic controller are created:
+
+1. In `QS_Main`:
+
+   * Under `SlicingRoot`, place one instance of `QS_SliceLine` as a child.
+   * Enable its debug mode (if the controller has such a flag) or manually configure 2 points via inspector for now.
+
+2. Set the 1080×1920 Game View preset.
+
+3. Enter Play mode through QS_Bootstrap → QS_Menu → QS_Main.
+
+What you should see:
+
+* A neon line clearly visible across part of the play area.
+* The line should **not appear blurry or fuzzy**.
+* Edges should be smooth; no major aliasing on diagonals.
+* When you move the Scene camera slightly (while in Scene view), the line doesn’t flicker, shimmering is minimal.
+
+4. **Device test (critical)**
+
+   * Build and run on phone.
+   * Check:
+
+     * Line thickness feels correct (not razor-thin, not a big bar).
+     * No visible pixelation or odd scaling when you rotate/tilt phone (within portrait).
+
+If line looks off:
+
+* Too thin → increase start/end width.
+* Too thick → reduce width.
+* Fuzzy on phone but sharp in editor → double-check:
+
+  * Project resolution scaling.
+  * URP asset’s render scale (should generally be 1.0 for crispness at target res).
+  * Make sure LineRenderer’s material doesn’t use filtering textures.
+
+---
+
+6. HOW BRANCH 7 WILL BUILD ON THIS
+
+---
+
+Branch 7 – Freehand Slice Drawing will:
+
+* Subscribe to `QS_InputRouter` events.
+* On PointerStart → spawn a QS_SliceLine (or fetch from pool) under `SlicingRoot`.
+* On PointerMove → collect world positions and **feed them into QS_SliceLineController**, which will:
+
+  * Switch from “2-point mode” to “multi-point polyline mode”.
+  * Enforce min distance between points and a max point count. 
+* On PointerEnd → finalize the slice (record a “slice data struct”) and either fade out or recycle the line.
+
+Because Branch 6 already defined:
+
+* Where the prefab lives
+* What visual settings are required
+* What QS_SliceLineController’s basic API is
+
+…Branch 7 can focus **only on** input wiring + point sampling, not fighting line rendering.
+
+---
+
+7. GUIDELINES FOR USING CODEX ON THIS BRANCH
+
+---
+
+When you ask Codex to implement QS_SliceLineController and set up the prefab:
+
+1. Provide context:
+
+   * This **Branch 6 specification** (or the relevant excerpt).
+   * The knowledge that `QS_PlayfieldConfig` + camera are already set.
+   * Confirmation that `QS_InputRouter` exists but must not be referenced yet.
+
+2. Scope constraints:
+
+   * Tell Codex to:
+
+     * Only create / modify:
+
+       * `QS_SliceLineController.cs`
+       * LineRenderer component settings on `QS_SliceLine` prefab (if you paste the inspector spec as text).
+     * Not touch any other scripts or scenes.
+   * Emphasize: “Do NOT implement input handling.”
+
+3. Validation step:
+
+   * After Codex output, you verify in Unity:
+
+     * Prefab hierarchy matches spec.
+     * LineRenderer settings are correct.
+     * Static test line appears and is crisp on phone.
+
+---
+
+8. BRANCH 6 SUCCESS CHECKLIST
+
+---
+
+* [ ] `SlicingRoot` GameObject exists under `WorldRoot` in QS_Main.
+* [ ] `QS_SliceLine.prefab` created at `QuantumSlice/Prefabs/Slicing/`.
+* [ ] Prefab root has: LineRenderer (world space, HDR neon material, proper sorting) and placeholder `QS_SliceLineController` attached.
+* [ ] LineRenderer:
+
+  * Uses world space.
+  * Has round caps/corners.
+  * Correct width for ortho size 5.
+  * On Sorting Layer `Slices`, above shapes.
+* [ ] A single static test line is visible in QS_Main and on device, with no major blur or jitter.
+* [ ] QS_SliceLineController exposes a simple API to “draw straight line between two world points” and (optionally) a debug mode.
+* [ ] No input logic inside QS_SliceLineController yet; InputRouter remains the only input owner.
+
+END OF BRANCH 6 GUIDE
+
+

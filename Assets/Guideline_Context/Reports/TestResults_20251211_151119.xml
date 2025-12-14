@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test-run id="2" testcasecount="3" result="Failed(Child)" total="3" passed="0" failed="3" inconclusive="0" skipped="0" asserts="0" engine-version="3.5.0.0" clr-version="4.0.30319.42000" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.1758595">
+  <test-suite type="TestSuite" id="1024" name="Neon_QuantumSlice" fullname="Neon_QuantumSlice" runstate="Runnable" testcasecount="11" result="Failed" site="Child" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.175860" total="3" passed="0" failed="3" inconclusive="0" skipped="0" asserts="0">
+    <properties>
+      <property name="platform" value="EditMode" />
+    </properties>
+    <failure>
+      <message><![CDATA[One or more child tests had errors]]></message>
+    </failure>
+    <test-suite type="Assembly" id="1015" name="QuantumSlice.EditModeTests.dll" fullname="C:/Users/Trukh/OneDrive/Desktop/Work/Quantum Slice (Game)/Neon_QuantumSlice/Library/ScriptAssemblies/QuantumSlice.EditModeTests.dll" runstate="Runnable" testcasecount="11" result="Failed" site="Child" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.126380" total="3" passed="0" failed="3" inconclusive="0" skipped="0" asserts="0">
+      <properties>
+        <property name="_PID" value="25632" />
+        <property name="_APPDOMAIN" value="Unity Child Domain" />
+        <property name="platform" value="EditMode" />
+        <property name="EditorOnly" value="True" />
+      </properties>
+      <failure>
+        <message><![CDATA[One or more child tests had errors]]></message>
+      </failure>
+      <test-suite type="TestSuite" id="1016" name="Tests" fullname="Tests" runstate="Runnable" testcasecount="11" result="Failed" site="Child" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.109460" total="3" passed="0" failed="3" inconclusive="0" skipped="0" asserts="0">
+        <properties />
+        <failure>
+          <message><![CDATA[One or more child tests had errors]]></message>
+        </failure>
+        <test-suite type="TestSuite" id="1017" name="EditMode" fullname="Tests.EditMode" runstate="Runnable" testcasecount="11" result="Failed" site="Child" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.092693" total="3" passed="0" failed="3" inconclusive="0" skipped="0" asserts="0">
+          <properties />
+          <failure>
+            <message><![CDATA[One or more child tests had errors]]></message>
+          </failure>
+          <test-suite type="TestFixture" id="1006" name="GameSystemsComprehensiveTests" fullname="Tests.EditMode.GameSystemsComprehensiveTests" classname="Tests.EditMode.GameSystemsComprehensiveTests" runstate="Runnable" testcasecount="5" result="Failed" site="Child" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.017223" total="1" passed="0" failed="1" inconclusive="0" skipped="0" asserts="0">
+            <properties />
+            <failure>
+              <message><![CDATA[One or more child tests had errors]]></message>
+            </failure>
+            <test-case id="1009" name="ScoreSystem_ComboRampsWithMomentum" fullname="Tests.EditMode.GameSystemsComprehensiveTests.ScoreSystem_ComboRampsWithMomentum" methodname="ScoreSystem_ComboRampsWithMomentum" classname="Tests.EditMode.GameSystemsComprehensiveTests" runstate="Runnable" seed="167073363" result="Failed" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.000571" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+              <failure>
+                <message><![CDATA[  Combo should emit events after enough kills.
+  Expected: greater than 0
+  But was:  0
+]]></message>
+                <stack-trace><![CDATA[at Tests.EditMode.GameSystemsComprehensiveTests.ScoreSystem_ComboRampsWithMomentum () [0x00072] in C:\Users\Trukh\OneDrive\Desktop\Work\Quantum Slice (Game)\Neon_QuantumSlice\Assets\Tests\EditMode\GameSystemsComprehensiveTests.cs:129
+]]></stack-trace>
+              </failure>
+            </test-case>
+          </test-suite>
+          <test-suite type="TestFixture" id="1012" name="ScoreStabilityGameOverTests" fullname="Tests.EditMode.ScoreStabilityGameOverTests" classname="Tests.EditMode.ScoreStabilityGameOverTests" runstate="Runnable" testcasecount="2" result="Failed" site="Child" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.058332" total="2" passed="0" failed="2" inconclusive="0" skipped="0" asserts="0">
+            <properties />
+            <failure>
+              <message><![CDATA[One or more child tests had errors]]></message>
+            </failure>
+            <test-case id="1013" name="LeaksTriggerGameOverWhenPlaying" fullname="Tests.EditMode.ScoreStabilityGameOverTests.LeaksTriggerGameOverWhenPlaying" methodname="LeaksTriggerGameOverWhenPlaying" classname="Tests.EditMode.ScoreStabilityGameOverTests" runstate="Runnable" seed="1261881876" result="Failed" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.004680" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+              <failure>
+                <message><![CDATA[  Game should be in GameOver after enough leaks.
+  Expected: GameOver
+  But was:  Playing
+]]></message>
+                <stack-trace><![CDATA[at Tests.EditMode.ScoreStabilityGameOverTests.LeaksTriggerGameOverWhenPlaying () [0x0002b] in C:\Users\Trukh\OneDrive\Desktop\Work\Quantum Slice (Game)\Neon_QuantumSlice\Assets\Tests\EditMode\ScoreStabilityGameOverTests.cs:53
+]]></stack-trace>
+              </failure>
+              <output><![CDATA[[QS_ScoreSystem] Run was inactive while GameManager is Playing. Auto-starting run for leak processing.
+[PIPE][ScoreSystem] Leak registered. totalLeaks=1
+[PIPE][ScoreSystem] Leak registered. totalLeaks=2
+[PIPE][ScoreSystem] Leak registered. totalLeaks=3
+[PIPE][ScoreSystem] Leak registered. totalLeaks=4
+[PIPE][ScoreSystem] Leak registered. totalLeaks=5
+]]></output>
+            </test-case>
+            <test-case id="1014" name="TestModeDoesNotContinueAfterGameOver" fullname="Tests.EditMode.ScoreStabilityGameOverTests.TestModeDoesNotContinueAfterGameOver" methodname="TestModeDoesNotContinueAfterGameOver" classname="Tests.EditMode.ScoreStabilityGameOverTests" runstate="Runnable" seed="1302710501" result="Failed" start-time="2025-12-11 11:10:09Z" end-time="2025-12-11 11:10:09Z" duration="0.004142" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+              <failure>
+                <message><![CDATA[  Game should be in GameOver after enough leaks.
+  Expected: GameOver
+  But was:  Playing
+]]></message>
+                <stack-trace><![CDATA[at Tests.EditMode.ScoreStabilityGameOverTests.TestModeDoesNotContinueAfterGameOver () [0x0002b] in C:\Users\Trukh\OneDrive\Desktop\Work\Quantum Slice (Game)\Neon_QuantumSlice\Assets\Tests\EditMode\ScoreStabilityGameOverTests.cs:69
+]]></stack-trace>
+              </failure>
+              <output><![CDATA[[QS_ScoreSystem] Run was inactive while GameManager is Playing. Auto-starting run for leak processing.
+[PIPE][ScoreSystem] Leak registered. totalLeaks=1
+[PIPE][ScoreSystem] Leak registered. totalLeaks=2
+[PIPE][ScoreSystem] Leak registered. totalLeaks=3
+[PIPE][ScoreSystem] Leak registered. totalLeaks=4
+[PIPE][ScoreSystem] Leak registered. totalLeaks=5
+Saving results to: C:/Users/Trukh/AppData/LocalLow/DefaultCompany/Neon_QuantumSlice\TestResults.xml
+]]></output>
+            </test-case>
+          </test-suite>
+        </test-suite>
+      </test-suite>
+    </test-suite>
+  </test-suite>
+</test-run>

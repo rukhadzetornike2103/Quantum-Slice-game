@@ -1,0 +1,1492 @@
+BRANCH 21 – MAIN MENU & NAVIGATION
+(QS_Bootstrap → QS_Menu → QS_Main, Neon Hub–ready)
+
+---
+
+## 0. CONTEXT SUMMARY
+
+By this branch you already have:
+
+* Scenes: **QS_Bootstrap, QS_Menu, QS_Main** from Branch 3. 
+* Game states in `QS_GameManager`: **Boot, Menu, Countdown, Playing, GameOver**, wired to QS_Main / QS_Menu transitions. 
+* In-run HUD from Branch 20 (score/combo/stability/cycle) living in QS_Main. 
+* Difficulty, scoring, stability already functioning in QS_Main (Branches 16–19).
+
+Branch 21’s job: give you a **clean main menu shell** that:
+
+* Is **1080×1920 portrait–correct**.
+* Can be used as the **entry point** for this game now.
+* Won’t fight future **Neon Hub** integration (Branch 26). 
+
+---
+
+## 1. RESPONSIBILITIES (WHAT THIS BRANCH OWNS)
+
+This branch **does**:
+
+1. Build a **Main Menu UI** in QS_Menu:
+
+   * Title, Play button, Settings (stub), Neon Hub placeholder.
+2. Implement **navigation flow**:
+
+   * QS_Bootstrap → QS_Menu → QS_Main → back to QS_Menu.
+3. Define a small **Scene/Entry API** so later a hub or outer app can launch QS_Main/QS_Menu cleanly.
+
+This branch **does not**:
+
+* Implement full Settings (that’s a future nice-to-have; for now, a stub panel). 
+* Implement GameOver/results UI (Branch 22). 
+* Implement heavy VFX or complex transitions (Branch 23). 
+
+---
+
+## 2. FOLDERS, ASSETS, NAMING
+
+Add under `Assets/QuantumSlice/UI/`:
+
+* `Menu/`
+
+  * `Prefabs/`
+
+    * `QS_MenuCanvas.prefab`
+  * `Scripts/`
+
+    * `QS_MenuController.cs`
+    * `QS_SceneEntry.cs` (tiny scene/entry helper)
+  * `Sprites/`
+
+    * `menu_bg_gradient.png`
+    * `btn_neon_primary.png`
+    * `btn_neon_secondary.png`
+    * `logo_quantum_slice.png` (or just text for now)
+
+Scene objects in **QS_Menu**:
+
+* `QuantumSliceRoot_Menu` (root, mirroring your QS_Main root naming)
+
+  * `UIRoot`
+
+    * `Menu_Canvas` (instance of `QS_MenuCanvas.prefab`)
+  * (Optional) `BackgroundRoot` (simple gradient, stars, etc.)
+
+QS_Bootstrap scene remains tiny:
+
+* `QS_BootstrapRoot`
+
+  * `QS_SceneEntry` (script that decides whether to go straight to QS_Menu or later Neon Hub).
+
+---
+
+## 3. MENU CANVAS & SCALER
+
+`Menu_Canvas` config matches HUD’s canvas rules:
+
+* Canvas:
+
+  * Render Mode: **Screen Space – Overlay**
+* Canvas Scaler:
+
+  * UI Scale Mode: **Scale With Screen Size**
+  * Reference Resolution: **1080 × 1920**
+  * Match: **1.0** (favor height) 
+
+Hierarchy inside Canvas:
+
+* `SafeAreaPanel` (same idea as HUD branch; all UI children live here)
+
+  * `BackgroundPanel`
+  * `TitleGroup`
+  * `ButtonColumn`
+  * (Optional) `FooterGroup` (version text, tiny credits)
+
+---
+
+## 4. MENU LAYOUT (1080×1920 PORTRAIT)
+
+All sizes are “at reference” and will scale.
+
+### 4.1 BackgroundPanel
+
+* Anchors: full stretch (0,0) → (1,1)
+* Visual:
+
+  * Simple gradient / neon fog sprite or solid color that **matches QS_Main** background style so transitions feel coherent.
+
+### 4.2 TitleGroup (top)
+
+* Anchors:
+
+  * Min: (0.5, 0.7), Max: (0.5, 0.7), Pivot: (0.5,0.5)
+* Size:
+
+  * ~800×200 px
+* Contents:
+
+  * `LogoImage` (optional image sprite)
+  * `Text_Title`: “QUANTUM SLICE”
+
+    * TextMeshPro, bold, ~96 pt.
+    * Centered.
+
+Goal: visually tie to QS_Main identity; this is where you can later animate subtle glow (Branch 23).
+
+### 4.3 ButtonColumn (center/bottom)
+
+* Anchors:
+
+  * Min: (0.5, 0.35), Max: (0.5, 0.35), Pivot: (0.5, 0.5)
+* Layout: VerticalLayoutGroup for clean spacing.
+* Buttons in order:
+
+1. **Play** (primary)
+
+   * Big neon primary button: “PLAY”
+   * This is what the thumb will hit most.
+
+2. **Settings** (stub)
+
+   * Secondary button: “SETTINGS”
+   * For now, opens a panel with basic text: “Settings coming later”.
+
+3. **Neon Hub** (placeholder)
+
+   * Secondary or ghost-style button: “NEON HUB (COMING SOON)”
+   * For now, either:
+
+     * Opens an info dialog, or
+     * Is disabled with subtle styling.
+
+On desktop builds you can optionally add:
+
+4. **Quit** (bottom small button), but mobile doesn’t need it.
+
+---
+
+## 5. NAVIGATION FLOW & GAME STATE
+
+### 5.1 High-level flow
+
+1. **App/Hub launch** → loads **QS_Bootstrap**.
+
+2. `QS_SceneEntry` runs:
+
+   * For now: always load **QS_Menu**.
+   * Later: hub can decide to skip QS_Menu and go straight into QS_Main.
+
+3. In QS_Menu:
+
+   * `QS_MenuController` listens for button clicks.
+   * “PLAY”:
+
+     * Loads **QS_Main**.
+     * On QS_Main load, `QS_GameManager` enters `Countdown` then `Playing`. 
+   * “SETTINGS”:
+
+     * Shows a simple overlay panel in the same scene.
+   * “NEON HUB”:
+
+     * For now: show a stub panel (“This will be the multi-game hub in a later update”).
+
+4. From QS_Main:
+
+   * When player chooses “Menu” (from pause or GameOver UI in later branches), you load **QS_Menu** again.
+   * Clear separation:
+
+     * **QS_Menu**: meta navigation, no gameplay.
+     * **QS_Main**: gameplay only.
+
+### 5.2 State contracts
+
+* `QS_GameManager`:
+
+  * In QS_Main, states **Menu/Countdown/Playing/GameOver** still make sense.
+  * When QS_Main scene loads, GameManager should initialize into **Menu or Countdown** depending on entry path; Branch 16 already defines that pattern. 
+
+* **Important**: Menu scene **does not** host QS_GameManager; it stays in QS_Main to keep logic centralized.
+
+---
+
+## 6. SCRIPTS & RESPONSIBILITIES (NO CODE, ONLY CONTRACTS)
+
+### 6.1 `QS_MenuController.cs`
+
+Lives under `Assets/QuantumSlice/UI/Menu/Scripts/`.
+
+Serialized fields:
+
+* `Button playButton`
+* `Button settingsButton`
+* `Button hubButton`
+* `GameObject settingsPanel`
+* `GameObject hubPanel`
+
+Responsibilities:
+
+1. **Wire buttons** (via Inspector) to methods:
+
+   * `OnPlayClicked()` → call `QS_SceneEntry.LoadMain()` or equivalent.
+   * `OnSettingsClicked()` → toggle `settingsPanel`.
+   * `OnHubClicked()` → toggle `hubPanel` or show placeholder.
+
+2. **No game logic**:
+
+   * No scoring, no difficulty here; it strictly manages UI and scene loads.
+
+3. **Safe for hub integration**:
+
+   * If later the hub wants to hide the menu, `QS_MenuController` should not assume it’s always the first screen; it only reacts to button presses when active.
+
+### 6.2 `QS_SceneEntry.cs`
+
+Small helper used in **QS_Bootstrap** (and possibly reused in QS_Menu):
+
+Responsibilities:
+
+* Expose static or instance methods for:
+
+  * `LoadMenu()` → loads QS_Menu scene.
+  * `LoadMain()` → loads QS_Main scene.
+  * (Later, Branch 26 will add `StartQuantumSlice()` entry from Neon Hub). 
+
+* Internally uses `SceneManager.LoadSceneAsync` and optionally a simple loading overlay (future).
+
+Constraints:
+
+* No hardcoded “Neon Hub” scene name here (to keep it plug-and-play).
+* No heavy logic; its entire job is “given a target scene name, load it”.
+
+---
+
+## 7. UNITY WIRING CHECKLIST
+
+In QS_Menu scene:
+
+1. Create `QuantumSliceRoot_Menu` and `UIRoot` (keep naming consistent with QS_Main roots). 
+2. Add `Menu_Canvas` under `UIRoot` and configure Canvas Scaler as in Branch 20.
+3. Build the Title + ButtonColumn layout exactly once, then **make it a prefab** (`QS_MenuCanvas.prefab`) so you can reuse or instantiate in tests.
+4. Add `QS_MenuController` to a dedicated GameObject (e.g., `MenuController`) and drag/drop all Button + Panel references.
+
+In QS_Bootstrap:
+
+1. Add `QS_SceneEntry` and configure default behavior:
+
+   * On `Start()`, call `LoadMenu()`.
+
+In QS_Main:
+
+1. For GameOver and Pause UI (Branches 22/23), make sure the “Menu” button calls `QS_SceneEntry.LoadMenu()`.
+
+---
+
+## 8. HOW TO USE CODEX FOR THIS BRANCH
+
+When you actually implement:
+
+1. Give Codex:
+
+   * The **QS_Branches** anchor file snippet that includes Branch 21. 
+   * The **HUD/Canvas** spec (Branch 20 text) so it respects same scaling.
+2. Tell it explicitly:
+
+   * “Create QS_MenuCanvas UI, QS_MenuController, and QS_SceneEntry. Do not touch scoring, difficulty, or gameplay code. Only handle scene loads and menu UI.”
+3. Ask it to:
+
+   * Generate **prefab-ready** components (public fields, no hardcoded GetComponent in Update).
+   * Use **SceneManager.LoadSceneAsync** but keep it simple (no custom loading screen yet).
+
+Your job after Codex:
+
+* Wire buttons in Inspector.
+* Test on device / Game view to make sure 1080×1920 looks clean and tap targets are large enough.
+
+---
+
+## 9. “BRANCH 21 DONE” CHECKLIST
+
+You can tick this branch off when:
+
+* [ ] QS_Bootstrap automatically loads QS_Menu instead of QS_Main.
+* [ ] QS_Menu shows **title + Play + Settings + Neon Hub** buttons with solid layout at 1080×1920. 
+* [ ] Pressing Play loads QS_Main and starts a normal run flow (Countdown → Playing).
+* [ ] From QS_Main (once Branch 22 adds UI), pressing “Menu” returns cleanly to QS_Menu without lingering objects.
+* [ ] Menu scene does **not** contain gameplay managers; all heavy systems live in QS_Main.
+* [ ] The setup is clearly compatible with the future `NeonHub.StartQuantumSlice()` style entry in Branch 26. 
+
+When all of that holds, Branch 22 can assume:
+
+> “The player can enter/exit runs cleanly; I only need to build the run summary and simple persistence on top.”
+
+
+
+BRANCH 22 – RESULTS SCREEN & BASIC PERSISTENCE
+(Quantum Slice – Phase 7: UI, Menu, Meta Shell) 
+
+---
+
+### 0. CONTEXT SUMMARY
+
+Branches 16–21 gave you:
+
+* `QS_GameManager` with states: Boot, Menu, Countdown, Playing, GameOver. 
+* A scoring / combo system that updates the HUD. 
+* Failure conditions + clean restart flow that currently just “shows summary panel” as a placeholder. 
+* A working main menu → `QS_Main` scene, with Play / Settings / Neon Hub placeholder. 
+
+Your job in this branch:
+Turn that “summary panel” concept into a real Results Screen and wire **basic persistence** via `PlayerPrefs`-style storage for best score / stats. 
+
+---
+
+### 1. RESPONSIBILITIES (WHAT THIS BRANCH OWNS)
+
+**Core responsibilities:**
+
+1. **Results UI Panel** that appears when the run ends:
+
+   * Shows *run* stats (this attempt).
+   * Shows *best* stats (all-time, stored).
+2. **Basic persistence layer** for:
+
+   * Best Score
+   * Best Chain
+   * Highest Cycle Reached
+   * (Optionally) Total Runs.
+3. **Flow wiring**:
+
+   * GameOver → Results panel pops up.
+   * “Play Again” → clean restart of `QS_Main`.
+   * “Back to Menu” → return to `QS_Menu`.
+
+No new game logic or difficulty changes here; this is meta shell.
+
+---
+
+### 2. DATA: WHAT STATS WE TRACK
+
+Define two conceptual “bundles” that the code will manage:
+
+#### 2.1. Per-run `RunSummary` (not persisted)
+
+Fields (conceptually):
+
+* `int finalScore`
+* `int bestChainThisRun`
+* `int cycleReached` (or last cycle index)
+* `float timeSurvivedSeconds`
+* `int shapesDestroyed`
+* `int shapesMissed`
+
+**Where it comes from:**
+
+* Score & chain: from the scoring / combo system (Branch 17). 
+* Cycle: from the difficulty / cycle system (Branch 19). 
+* Time: `QS_GameManager` tracks run start time and computes `Time.time - runStartTime` when run ends.
+* Shapes destroyed / missed: whichever system currently tracks hits vs leaks (same system used by failure conditions in Branch 18).
+
+Branch task: **ensure there is exactly one location** (e.g., `QS_RunStats` or `QS_GameManager`) that can build this summary struct in a single call like `BuildRunSummary()`.
+
+#### 2.2. Persistent `LifetimeStats` (saved to disk)
+
+Minimum set (keep it simple):
+
+* `int bestScoreEver`
+* `int bestChainEver`
+* `int highestCycleEver`
+* `int totalRunsPlayed` (optional but nice)
+
+Design rule: all keys must be **namespaced** to Quantum Slice, e.g.:
+
+* `"QS_BestScore"`
+* `"QS_BestChain"`
+* `"QS_HighestCycle"`
+* `"QS_TotalRuns"`
+
+---
+
+### 3. PERSISTENCE LAYER (NO HARD CODE, JUST CONTRACTS)
+
+Create a tiny “stats manager” script (name idea: `QS_StatsPersistence`):
+
+**Responsibilities:**
+
+* On game start (or `QS_Main` awake), load existing stats from `PlayerPrefs`-like API.
+* On run end, compare `RunSummary` vs stored `LifetimeStats`:
+
+  * If `finalScore` > `bestScoreEver` → update.
+  * If `bestChainThisRun` > `bestChainEver` → update.
+  * If `cycleReached` > `highestCycleEver` → update.
+* Increment `totalRunsPlayed`.
+* Commit to storage in one call (`Save()`).
+
+**Design decisions:**
+
+* All reading/writing is done behind methods like:
+
+  * `LifetimeStats LoadStats()`
+  * `void SaveStats(LifetimeStats stats)`
+* Code should guard against “first run” (e.g., missing keys) by defaulting to zeros.
+
+---
+
+### 4. RESULTS UI – LAYOUT & HOOKS
+
+This branch defines **what the UI should look like and how it’s wired**, not the exact colors/fonts.
+
+**4.1. Placement (1080×1920 portrait)** 
+
+* Use the existing UI Canvas from `QS_Main` (Branch 20) if possible; add a new child panel:
+
+  * `ResultsPanel` under `UIRoot / Panels`.
+* Make it a **full-screen dim overlay**:
+
+  * Background: semi-transparent dark rectangle stretched to full screen.
+  * Anchor: stretch (full) in Canvas.
+* Inside, build a centered card (e.g. 80% width, 60% height) with:
+
+  **Top: Title**
+
+  * `Text: "RESULTS"` or `"RUN SUMMARY"`.
+
+  **Middle: Stats Columns**
+
+  Left column – “This Run”:
+
+  * Score
+  * Best Chain
+  * Cycle Reached
+  * Time Survived
+
+  Right column – “Best Ever”:
+
+  * Best Score
+  * Best Chain
+  * Highest Cycle
+  * Total Runs
+
+  **Bottom: Buttons**
+
+  * `Button: Play Again`
+  * `Button: Main Menu`
+
+**4.2. Active/Inactive control**
+
+* Results panel should be **disabled by default** when the scene loads.
+* `QS_GameManager` calls a method like `ShowResults(RunSummary summary, LifetimeStats lifetime)` when entering `GameState.GameOver`.
+
+---
+
+### 5. FLOW: HOW EVERYTHING TALKS
+
+**5.1. GameOver trigger point**
+
+* Branch 18 already defines how GameOver is triggered (miss tolerance, stability meter). 
+* At the point where you transition `state = GameState.GameOver`:
+
+  Steps to execute:
+
+  1. Ask run stats system: `var summary = BuildRunSummary();`
+  2. Ask persistence system: `var lifetime = LoadStats();`
+  3. Merge: compute updated lifetime (with any new bests).
+  4. Save: `SaveStats(lifetime);`
+  5. Feed both into Results UI: `resultsPanelController.Show(summary, lifetime);`
+  6. Freeze gameplay input / slices:
+
+     * Ensure input router ignores new slices in GameOver state.
+     * Spawner stops; shapes either freeze or continue falling with colliders disabled (visual choice).
+
+**5.2. Button actions**
+
+* **Play Again**:
+
+  * Either reload `QS_Main` scene, or call a `RestartRun()` on `QS_GameManager` that:
+
+    * Resets score/combos, stability, spawner state, difficulty scalar, and clears shapes from pool.
+    * Hides Results panel.
+    * Returns to `Countdown` → `Playing`.
+
+* **Main Menu**:
+
+  * Load `QS_Menu` scene.
+  * Keep lifetime stats accessible so menu can show “Best Score” if desired in Branch 21 later.
+
+---
+
+### 6. HOW TO USE CODEX / GPT ON THIS BRANCH
+
+When you hand this to Codex / GPT:
+
+1. **Ask it to create**:
+
+   * A `QS_RunStats` (or similar) class that:
+
+     * Tracks the fields mentioned.
+     * Can build a `RunSummary` object on demand.
+   * A `QS_StatsPersistence` class:
+
+     * Pure C# storage wrapper, no UI.
+   * A `QS_ResultsPanelController`:
+
+     * Has references to all the Text / TMP fields in the Results UI.
+     * Has public `Show(RunSummary summary, LifetimeStats lifetime)` and `Hide()` methods.
+2. **Explicit constraints**:
+
+   * Do **not** redesign GameState enum – only hook into `GameState.GameOver`.
+   * Do **not** reimplement scoring or difficulty math; only read from existing systems.
+   * Use **clear, prefixed PlayerPrefs keys** (`"QS_*"`).
+3. **Unity wiring checklist** (for you, not Codex):
+
+   * Create the ResultsPanel hierarchy exactly once.
+   * Drag all Text / TMP / Button refs into `QS_ResultsPanelController` inspector.
+   * Wire button `OnClick` events to GameManager methods (Restart / GoToMenu).
+
+---
+
+### 7. DONE WHEN
+
+* Ending a run clearly shows:
+
+  * This run: score, best chain, cycle, time.
+  * Best ever values that **persist after closing the game**.
+* Doing multiple runs:
+
+  * You can see best score / chain / cycle increase and never reset unless you clear data.
+* Play Again → instantly starts a fresh run with no leftover shapes, score, or weird state.
+* Back to Menu → cleanly returns to `QS_Menu`, ready to start again.
+
+
+BRANCH 23 – VISUAL EFFECTS & CAMERA JUICE
+(Quantum Slice – Phase 8: Juice & Feel) 
+
+---
+
+## 0. CONTEXT SUMMARY
+
+By Branch 23 you already have:
+
+* Core loop: input → slice lines → shapes → portals → chain reactions. 
+* Difficulty + cycles + patterns: D scalar, cycle configs, spawn fairness, pattern banks. 
+* HUD + Menu + Results: score/combo/stability HUD, main menu, results & basic persistence. 
+
+Everything *plays* but feels visually “flat”.
+Branch 23’s job is: **make it feel alive** without breaking performance or clarity.
+
+---
+
+## 1. RESPONSIBILITY SCOPE
+
+This branch **DOES**:
+
+* Add **visual feedback** for slices, hits, portals, and big chains.
+* Add **camera juice** (micro shake, push/pull, subtle tilt) tied to gameplay events.
+* Define a **central VFX/juice architecture** so later tweaks don’t become spaghetti.
+* Keep everything **60fps-safe** on a mid phone (paired with Branch 25 profiling). 
+
+This branch **DOES NOT**:
+
+* Add audio (Branch 24). 
+* Rewrite gameplay logic or physics.
+* Change HUD layout or menu structure (only **reference** HUD elements to drive feedback).
+
+---
+
+## 2. FOLDERS & NAMING
+
+Add under `Assets/QuantumSlice/`:
+
+* `VFX/`
+
+  * `Materials/`
+
+    * `QS_Mat_NeonLine`
+    * `QS_Mat_ShapeHit`
+    * `QS_Mat_PortalCore`
+    * `QS_Mat_ScreenFlash`
+  * `Prefabs/`
+
+    * `QS_VFX_SliceTrail`
+    * `QS_VFX_ShapeHitBurst`
+    * `QS_VFX_PortalSpawn`
+    * `QS_VFX_PortalClose`
+    * `QS_VFX_ComboBurst`
+    * `QS_VFX_BackgroundPulse`
+  * `Scripts/`
+
+    * `QS_VFXDirector.cs`
+    * `QS_SliceTrailController.cs`
+    * `QS_PortalVFXController.cs`
+    * `QS_ShapeHitVFXController.cs`
+    * `QS_CameraJuiceController.cs`
+
+Scene hierarchy (QS_Main):
+
+* `QuantumSliceRoot_Main`
+
+  * `WORLD`
+
+    * `CameraRig` (already from earlier branches)
+
+      * `Camera` (main)
+      * `QS_CameraJuiceController`
+  * `VFXRoot`
+
+    * Pools / helper objects
+  * `UIRoot`
+
+    * HUD + Results panels (Branch 20/22) 
+
+---
+
+## 3. VFX DIRECTOR – CENTRAL BRAIN
+
+Create a single non-visual manager: **`QS_VFXDirector`**.
+
+**Responsibilities:**
+
+* Acts as a **router** between gameplay events and concrete effects:
+
+  * Slice started / ended.
+  * Shape hit / destroyed.
+  * Portal spawned / closed.
+  * Chain multiplier milestones (x3, x5, x8…).
+  * Cycle changes or difficulty peaks.
+* Holds references to:
+
+  * VFX prefabs / pools.
+  * `QS_CameraJuiceController`.
+  * Optional `QS_HUDController` (for subtle HUD glows).
+
+**Design rules:**
+
+* No heavy logic in individual systems listening everywhere.
+  Instead:
+
+  * **Gameplay systems fire “pure” events** (e.g. `OnShapeDestroyed(shape, chainCount)`).
+  * `QS_VFXDirector` subscribes once and decides what visuals to trigger.
+
+This keeps juice modifications **centralized and tunable**.
+
+---
+
+## 4. SLICE VFX – TRAIL & IMPACT
+
+### 4.1 Slice Trail
+
+Goal: every drawn slice feels like a **neon blade**.
+
+**`QS_SliceTrailController`** (attached to slice line / drawing system):
+
+* Reads the **slice data** already created in Branch 7 (point list, length, etc.). 
+* What the code should do:
+
+  * Drive a **LineRenderer** or simple mesh to:
+
+    * Fade out over ~0.25–0.4s after slice end.
+    * Slightly widen based on slice speed / energy.
+    * Use HDR emission values for glow (URP-friendly).
+  * Enforce a **max point count** (already there for logic) and reuse that for VFX; no extra heavy sampling.
+  * Use a **pool** for trails (created/destroyed via QS_VFXDirector).
+
+**Constraints:**
+
+* Trail must never obscure shapes too much:
+
+  * Slight alpha fade.
+  * Thinner stroke in high-density patterns (map width to D scalar).
+
+### 4.2 Slice Impact Cue
+
+For each shape that is successfully cut:
+
+* `QS_VFXDirector` spawns a small **hit burst** at the shape’s position:
+
+  * Simple sprite or particle puff.
+  * Lifetime 0.2–0.3s.
+* Intensity scaled by:
+
+  * Chain involvement (e.g. bigger if this hit is part of a portal chain of 3+). 
+
+---
+
+## 5. SHAPE & PORTAL VFX
+
+### 5.1 Shapes
+
+Each active shape prefab gets:
+
+* A **Neon Outline Material**:
+
+  * Emission color can be tuned by difficulty or type.
+* A simple **“hit flash”**:
+
+  * On hit, briefly boost emission + slightly scale up and back.
+
+Implementation expectations:
+
+* Dedicated script `QS_ShapeHitVFXController` attached to shape:
+
+  * Receives “Hit” events (no physics logic).
+  * Does **only**: color/scale animation, then returns to idle.
+
+### 5.2 Portals
+
+Portals are key to identity; they need strong visual language. 
+
+For each portal pair:
+
+* **Spawn FX**:
+
+  * Radial ring expansion.
+  * Short glow bloom.
+  * Color tinted by portal type / cycle.
+
+* **Active State**:
+
+  * Subtle looping shader (swirl, distortion, or pulsing emissive ring).
+  * Inner area slightly brighter than background, but not blinding.
+
+* **Close FX**:
+
+  * Implosion ring.
+  * Quick shrink + fade.
+
+`QS_PortalVFXController`:
+
+* Manages spawn/close sequences.
+* Exposed hooks:
+
+  * `OnPortalSpawn(Vector2 position, PortalType type)`
+  * `OnPortalClose(Vector2 position, PortalType type)`
+
+Portal **teleport event**:
+
+* When a shape exits a portal:
+
+  * Small directional streak effect in exit direction.
+  * Optional short **camera micro-kick** via `QS_CameraJuiceController` (very small).
+
+---
+
+## 6. COMBO & DIFFICULTY JUICE
+
+Tie the **scoring/combos** (Branch 17) and **difficulty cycles** (Branch 19) into visible feedback.
+
+### 6.1 Combo Milestones
+
+From the scoring system, expose events like:
+
+* `OnComboReached(int combo)`
+* `OnComboBroken(int previousCombo)`
+
+`QS_VFXDirector` uses them to:
+
+* At **combo thresholds** (x3, x5, x8, x12…):
+
+  * Trigger a **Combo Burst** effect at screen center (simple radial burst + small HUD glow).
+  * Briefly pulse the **score text** in `QS_HUDController` (scale up 1.1× then ease back). 
+* On combo break:
+
+  * Short, subtle “shatter” or dim effect (don’t overly punish visually).
+
+### 6.2 Cycle Transitions
+
+When `CycleIndex` increments (Branch 19): 
+
+* Trigger:
+
+  * Background color **slow gradient shift** over ~2–3 seconds (implemented by a simple script controlling a background material or sprite).
+  * Optional **ring pulse** from the top or bottom of the screen.
+
+Rules:
+
+* Early cycles: gentle shifts.
+* Later cycles: more noticeable, but never so extreme that shapes or HUD lose readability.
+
+---
+
+## 7. CAMERA JUICE CONTROLLER
+
+Create `QS_CameraJuiceController` attached to `CameraRig`.
+
+**Inputs (events):**
+
+* `OnShapeHit(chainIntensity)`
+* `OnBigChain(chainLength)`
+* `OnPortalTeleport(teleportEnergy)`
+* `OnLeak()` (missed shape / stability loss)
+* `OnGameOver()`
+
+**Outputs (effects on camera):**
+
+1. **Micro Shake**:
+
+   * Short (0.08–0.15s), small amplitude.
+   * Used for:
+
+     * Shape hits (scaled by chainIntensity).
+     * Leaks (slightly lower amplitude, different frequency).
+
+2. **Bump / Push**:
+
+   * Tiny position offset or zoom nudge on big events (e.g., chain ≥ 8).
+   * Easing back to neutral over ~0.3–0.4s.
+
+3. **Slow Tilt / Drift**:
+
+   * Optional very subtle rotation or parallax that increases with difficulty.
+   * Tied to D scalar:
+
+     * D low → near-zero tilt.
+     * D high → a few degrees of gentle sway at most.
+
+**Constraints:**
+
+* Juice must **never interfere** with aiming slices:
+
+  * Shake must be **small** and **smoothed** (no harsh jitter).
+  * Disable heavy juice during **Countdown** and initial seconds of Cycle 1.
+
+---
+
+## 8. PERFORMANCE & QUALITY RULES
+
+Branch 23 must respect Branch 25’s goals: 60fps, no heavy spikes. 
+
+**Rules for VFX:**
+
+* All recurring effects (**slice trails, hit bursts, portals**) use **object pooling** (reuse, don’t Instantiate/Destroy during play).
+* Particle systems:
+
+  * Keep max particle counts modest.
+  * No expensive collision on particles.
+* Shaders:
+
+  * Prefer **URP-compatible simple shaders** (unlit with emission, maybe a single mask texture).
+  * Avoid per-pixel distortions over large screen areas.
+* Overdraw:
+
+  * Limit overlapping full-screen glows (ScreenFlash, large quads).
+  * Use thin outlines and localized bursts.
+
+Testing checklist:
+
+* In Unity Profiler on device:
+
+  * GPU & CPU stable under 16ms/frame with **worst-case scenario**:
+
+    * Higher cycles (5–7).
+    * Lots of portals and chain hits.
+* If frame time spikes:
+
+  * Reduce particle counts, lifetimes.
+  * Lower trail width / simplify materials.
+
+---
+
+## 9. EVENT WIRING CONTRACTS (NO ACTUAL CODE)
+
+Document clearly how **systems talk** to VFX:
+
+**Gameplay Systems → VFXDirector events:**
+
+* `SliceSystem`:
+
+  * On slice start/end → `OnSliceStarted(pointsEstimate)`, `OnSliceEnded(sliceData)`
+* `ShapeHitSystem`:
+
+  * On shape destroyed → `OnShapeDestroyed(position, chainCount)`
+* `PortalSystem`:
+
+  * On portal spawn/close → `OnPortalSpawn(position,type)`, `OnPortalClose(position,type)`
+  * On teleport → `OnPortalTeleport(position,energy)`
+* `ScoreSystem`:
+
+  * On combo thresholds → `OnComboReached(combo)`, `OnComboBroken(prevCombo)`
+* `DifficultyDirector`:
+
+  * On cycle change → `OnCycleChanged(newCycleIndex, newD)`
+
+**VFXDirector → Concrete Effect Controllers:**
+
+* Calls methods like:
+
+  * `SliceTrailPool.SpawnTrail(sliceData)`
+  * `ShapeHitVFXPool.SpawnBurst(position, intensity)`
+  * `PortalVFXController.PlaySpawn(position, type)`
+  * `CameraJuiceController.Shake(type, magnitude)`
+
+No gameplay decisions are made in VFX scripts; they **only read** data and animate visuals.
+
+---
+
+## 10. BRANCH 23 DONE CHECKLIST
+
+Mark this branch complete when:
+
+* [ ] Slice drawing feels like a **neon blade** with fading trails, without visual clutter.
+* [ ] Shape hits and portal teleports produce **clear, satisfying bursts**, but shapes/HUD remain readable.
+* [ ] Combo milestones and cycle transitions are **visibly celebrated** (subtle but noticeable).
+* [ ] Camera responds to hits, chains, leaks, and GameOver with small but meaningful juice.
+* [ ] All major VFX elements are **pooled** and profiler shows no large alloc spikes.
+* [ ] The game still holds **60fps** on a mid-range phone during high-difficulty sequences (to be further confirmed/optimized in Branch 25).
+
+BRANCH 24 – AUDIO PASS
+(Quantum Slice – Phase 8: Sound, Music, Mix) 
+
+---
+
+## 0. CONTEXT SUMMARY
+
+You already have:
+
+* Full gameplay loop: input → slices → shapes → portals → chains. 
+* Difficulty / cycles / patterns with D-scalar, anti-repetition, and fairness rules. 
+* Game state machine, HUD, menu, results, VFX and camera juice.
+
+Branch 24’s job: give the game a **complete audio identity** (SFX + music + mixing) using Unity’s AudioMixer groups and snapshots (Unity 6 docs). ([Unity Documentation][1])
+
+---
+
+## 1. SCOPE – WHAT THIS BRANCH OWNS
+
+**This branch DOES:**
+
+* Design and implement **all core SFX**:
+
+  * Slice, shape hit, chain milestone, portal spawn/teleport, leak/fail, UI clicks.
+* Implement **music system**:
+
+  * Looping background track(s) + GameOver / paused treatment.
+* Build a minimal but solid **mix architecture**:
+
+  * AudioMixer asset, groups, snapshots, and runtime control.
+* Wire audio to existing gameplay events (same pattern as VFX). 
+
+**This branch DOES NOT:**
+
+* Implement adaptive emotional layers (that’s future; keep room).
+* Do heavy DSP or advanced spatial audio; focus on clean 2D mix.
+* Change any gameplay logic (no state decisions based on audio).
+
+---
+
+## 2. FOLDERS, ASSETS & MIXER STRUCTURE
+
+Under `Assets/QuantumSlice/Audio/`:
+
+* `Clips/`
+
+  * `SFX_Slice_*` (short variations)
+  * `SFX_PortalSpawn`
+  * `SFX_PortalTeleport`
+  * `SFX_ShapeHit_Light`, `SFX_ShapeHit_Chain`
+  * `SFX_Leak` (stability loss)
+  * `SFX_GameOver`
+  * `UI_Click`, `UI_Confirm`
+* `Music/`
+
+  * `MUS_Gameplay_Loop`
+  * (Optional later) `MUS_Menu`, `MUS_GameOver`
+* `Mixers/`
+
+  * `QS_MainMix.mixer`
+
+**QS_MainMix groups (standard best-practice layout):** ([Unity Discussions][2])
+
+* `Master`
+
+  * `Music`
+  * `SFX`
+
+    * `SFX_Gameplay` (slices, portals, hits)
+    * `SFX_UI`
+  * (Optional later) `Bus_Ambience`
+
+You will route:
+
+* All music AudioSources → `Music`.
+* Slice/portal/hit/leak SFX → `SFX_Gameplay`.
+* Menu / HUD clicks → `SFX_UI`.
+
+---
+
+## 3. SNAPSHOTS & MIX LOGIC
+
+Create snapshots in `QS_MainMix` (Unity 6 AudioMixer snapshots): ([Unity Documentation][1])
+
+* `Snap_DefaultGameplay`
+
+  * Music at normal level (e.g. -18 to -12 dB).
+  * SFX at slightly hotter level (e.g. -10 to -6 dB).
+* `Snap_Paused`
+
+  * Music low-passed and attenuated (e.g. -24 dB).
+  * SFX greatly reduced or muted.
+* `Snap_GameOver`
+
+  * Music volume dipped or slightly filtered.
+  * SFX muted except UI.
+
+Later you’ll lerp between snapshots on:
+
+* Entering `GameState.Playing` → blend to `Snap_DefaultGameplay`. 
+* Pausing (if implemented) → `Snap_Paused`.
+* GameOver → `Snap_GameOver`.
+
+Expose mixer volume parameters for **Master / Music / SFX** so scripts can adjust volumes for settings sliders (but keep logic minimal in this branch).
+
+---
+
+## 4. AUDIO MANAGER ARCHITECTURE
+
+Create central non-visual manager: **`QS_AudioDirector`** (similar role to `QS_VFXDirector`). ([Unity Discussions][3])
+
+Responsibilities:
+
+* Own references to:
+
+  * `AudioMixer` (QS_MainMix)
+  * 1–2 `AudioSource` for **Music**
+  * 1 `AudioSource` (or small pool) for **2D SFX**
+* Provide simple **event-style methods** (no complex code in callers):
+
+  * `PlaySlice(float energy, bool isChainPart)`
+  * `PlayShapeHit(int chainLength)`
+  * `PlayPortalSpawn()`
+  * `PlayPortalTeleport()`
+  * `PlayLeak()`  (stability loss)
+  * `PlayGameOver()`
+  * `PlayUIClick()`, `PlayUIConfirm()`
+  * `OnGameStateChanged(GameState state)` → handles music + snapshots.
+
+Design rules:
+
+* No `FindObjectOfType` in gameplay code; `QS_GameManager` holds a ref to `QS_AudioDirector` and passes it to systems or exposes a static safe handle.
+* Clip selection is done **inside** AudioDirector (e.g. random slice variant).
+
+---
+
+## 5. SFX DESIGN – HOW EACH EVENT SHOULD SOUND
+
+High-level direction: **short, punchy, clear, very readable over music**.
+
+### 5.1 Slice
+
+* Trigger: every completed slice, with parameters:
+
+  * Slice length / speed → map to pitch or volume variation.
+* Behavior:
+
+  * Use 2–3 short “whoosh” samples.
+  * Pick random variant; randomize pitch slightly (±5–8%) to avoid repetition.
+* Constraint:
+
+  * Rate limiting: avoid overlapping >2 slice sounds within ~0.1–0.15s window.
+
+### 5.2 Shape Hit / Destroy
+
+* Trigger: when shape is successfully cut / destroyed (from CutEvent system). 
+* Behavior:
+
+  * Light “tick” for single hits.
+  * If part of a **chain** above threshold (e.g. 3+), occasional beefier accent.
+* Volume / pitch scaled by chain length to reinforce mastery feedback.
+
+### 5.3 Portals
+
+* **Portal Spawn:**
+
+  * Subtle “teleport charge” when entrance/exit appear.
+* **Teleport:**
+
+  * Distinct “warp” or “pop” when shape exits the portal.
+* Important: sounds must be **short** and **not muddy** the high-frequency slice SFX.
+
+### 5.4 Leaks / Failure
+
+* Leak (missed dangerous shape / stability drop):
+
+  * Short, lower-pitched “error” tone.
+* GameOver:
+
+  * One concise stinger (no 5-second dramatic piece; keep retry loop snappy).
+
+### 5.5 UI
+
+* Menu buttons, pause/resume, results screen actions:
+
+  * Simple click / confirm sounds, lower in the mix than gameplay SFX.
+
+---
+
+## 6. MUSIC SYSTEM
+
+Goal: one **looping track** that supports flow & cycles without being annoying.
+
+**Implementation outline:**
+
+* In `QS_Main`:
+
+  * A `MusicSource` on `AudioManager` set to loop `MUS_Gameplay_Loop`.
+* Behavior by GameState:
+
+  * On entering `Playing` from Countdown → fade in music to target volume.
+  * On GameOver → slight volume dip + optional filter (through snapshot).
+  * On restarting run → transition back to default snapshot, maybe small rewind or keep loop continuous (design choice).
+* Optional:
+
+  * `QS_Menu` uses same mixer but can have quieter dedicated track, or reuse `MUS_Gameplay_Loop` at lower level.
+
+**Difficulty integration (nice-to-have, not mandatory):**
+
+* Light parameter modulation linked to EffectiveDifficulty(D): 
+
+  * Subtle low-pass filter opening as D increases.
+  * Slight increase in sidechain ducking from SFX group at higher intensity.
+
+Keep these optional so you don’t overload Codex; mention in guide as “future extension”.
+
+---
+
+## 7. DUCKING & MIX BALANCE
+
+Use built-in **ducking** in AudioMixer: SFX briefly duck music on strong events. ([Unity Documentation][1])
+
+Setup:
+
+* On `Music` group:
+
+  * Add Duck Volume (or compressor-style duck setup).
+* On `SFX_Gameplay`:
+
+  * Add Send / sidechain to control Music ducking.
+* Design:
+
+  * Strong hits / chains → slightly more duck (music dips 3–6 dB).
+  * Normal hits → minimal ducking.
+
+All levels should be tuned in-editor with live gameplay.
+
+---
+
+## 8. EVENT WIRING CONTRACTS (NO CODE)
+
+Define how existing systems talk to `QS_AudioDirector` (matching VFX contracts):
+
+* `SliceInputSystem`:
+
+  * On slice complete → `AudioDirector.PlaySlice(energy, isChainPart)`.
+* `CutEventSystem`:
+
+  * On shape destroyed → `AudioDirector.PlayShapeHit(chainLength)`.
+* `PortalSystem`:
+
+  * On portal spawn/close → `AudioDirector.PlayPortalSpawn()`.
+  * On teleport → `AudioDirector.PlayPortalTeleport()`.
+* `RunFailureSystem`:
+
+  * On leak → `AudioDirector.PlayLeak()`.
+  * On run end → `AudioDirector.PlayGameOver()`.
+* `UI`:
+
+  * Buttons (Menu, HUD, Results) call `PlayUIClick` or `PlayUIConfirm` via OnClick.
+
+**GameState integration:**
+
+* `QS_GameManager` calls:
+
+  * `AudioDirector.OnGameStateChanged(state)` whenever state changes.
+  * Implementation: switch snapshots + handle music fade logic.
+
+---
+
+## 9. PERFORMANCE & MOBILE CONSTRAINTS
+
+Rules:
+
+* **2D audio only**, no spatialization needed.
+* Limit simultaneous SFX voices:
+
+  * Hard cap (e.g. 8–10 concurrent).
+* Reuse a small pool of AudioSources for one-shot SFX (no Instantiate/Destroy at runtime).
+* All clips imported as:
+
+  * Compressed for mobile.
+  * Reasonable sample rate (44.1k is fine).
+
+Profiling:
+
+* Confirm in Profiler that audio CPU usage stays low and no GC allocations come from audio systems during normal play.
+
+---
+
+## 10. BRANCH 24 DONE WHEN
+
+* [ ] Slice / hit / portal / leak / UI events all produce **consistent, readable** sounds.
+* [ ] Music plays in gameplay, responds to GameOver / pause via snapshots.
+* [ ] Volume balance feels good on phone speakers (music under SFX, UI subtle).
+* [ ] AudioMixer with groups & snapshots is correctly wired; settings persist across plays.
+* [ ] No noticeable audio hitches or pops; voice count and CPU use remain low.
+
+[1]: https://docs.unity3d.com/6000.2/Documentation/Manual/AudioMixer.html?utm_source=chatgpt.com "Audio Mixer"
+[2]: https://discussions.unity.com/t/best-practice-audio-mixer-setup/611367?utm_source=chatgpt.com "Best Practice Audio Mixer Setup"
+[3]: https://discussions.unity.com/t/best-practices-for-manage-all-the-in-game-sounds/771220?utm_source=chatgpt.com "Best practices for manage all the in game sounds?"
+
+
+
+BRANCH 25 – PERFORMANCE & BUILD PASS
+(Quantum Slice – Phase 8: “Ship-able on a mid phone”) 
+
+---
+
+## 0. CONTEXT SUMMARY
+
+By this branch you already have:
+
+* Full loop, difficulty model, pattern system, portals, VFX, audio, menus, results – everything *works*. 
+* All core systems use pooling and are architected cleanly (based on earlier branches + Swing performance rules). 
+
+**Branch 25’s job:**
+Take that “works” game and make it **stable 60 fps** on a target mid-range phone, with clean builds and no GC spikes or weird stalls. This branch is **pure optimization + build sanity**, no new features.
+
+---
+
+## 1. RESPONSIBILITY SCOPE
+
+This branch **DOES**:
+
+1. Define **performance targets + test matrix** for devices and scenes.
+2. Set up **profiling workflow** (Editor + Android/iOS device).
+3. Audit all hot paths (slices, shapes, portals, VFX, audio, difficulty logic) for:
+
+   * CPU time
+   * GC allocations
+   * Physics 2D overhead
+4. Tune **Unity 6 project settings**:
+
+   * Quality, URP asset, Physics 2D, build options.
+5. Add a minimal **in-game performance overlay** (FPS + counts) for your own testing. 
+
+This branch **DOES NOT**:
+
+* Change game design, difficulty values, or visual/audio identity (it may cap worst-case density to match our existing difficulty tables, but not redesign them). 
+* Add analytics / tracking beyond “dev only” debug overlay.
+
+---
+
+## 2. HARD TARGETS & TEST MATRIX
+
+**Targets (same spirit as Swing docs):**
+
+* Frame time: **≤ 16 ms** (60 fps) on mid-range Android phone.
+* GC: **No noticeable GC spikes** during normal play (no >5 ms spikes).
+* Active objects:
+
+  * Shapes: respect Quantum Slice density limits (<= concurrency implied by your difficulty model).
+  * Portals: up to configured max chain per difficulty section.
+  * VFX: pooled, bounded.
+
+**Test scenarios:**
+
+1. **Cycle 1–2 light load** – verify baseline overhead is tiny.
+2. **Cycle 4–5 mid load** – typical run experience.
+3. **Cycle 7+ stress** – worst-case spawn density, lots of portals, VFX, audio.
+
+Test in:
+
+* Editor (profiling, deep view).
+* Device builds (realistic performance).
+
+---
+
+## 3. PROFILING WORKFLOW
+
+### 3.1 Editor profiling checklist
+
+Use Unity Profiler (CPU, GPU, Memory, Physics 2D):
+
+* Run **each test scenario** for ~60–90 seconds.
+* Record:
+
+  * `Main Thread` spikes.
+  * `Physics2D.Update`, `Scripts`, `Rendering`, `GC.Collect`.
+* Look specifically for:
+
+  * Per-frame allocations in `Update/FixedUpdate` (yellow GC bars).
+  * Heavy functions in slice intersection, spawn logic, pattern selection, VFX.
+
+Use **Profile Analyzer** (if available) to compare before/after optimization passes.
+
+### 3.2 Device profiling
+
+* Build a **Development build** with **Autoconnect Profiler** turned on.
+* Test on at least one mid-range Android (equivalent to ~Snapdragon 7xx / 6 GB RAM).
+* Repeat same three scenarios, record:
+
+  * Average FPS and worst-case frame time.
+  * GC events count / frequency.
+  * Battery and thermals (rough subjective: does it get hot fast?).
+
+---
+
+## 4. HOTSPOT AUDIT – SYSTEM BY SYSTEM
+
+For each subsystem below, the *code* should be checked and tuned to obey these rules.
+
+### 4.1 Shapes & Spawner
+
+* Ensure **all shapes are pooled**, no `Instantiate/Destroy` during gameplay. (You already had a pooling branch – confirm it’s used everywhere.) 
+* Check spawn code:
+
+  * No `GameObject.Find`, no LINQ, no `new List<>` or `new` inside `Update`/`FixedUpdate`. 
+  * Use cached arrays/lists; reuse buffers.
+* Respect density caps from your difficulty sheet:
+
+  * Max active shapes concurrently stays under your **visual clutter limit** (like “max 12 simultaneously” in Swing doc; apply analogous cap here). 
+* Off-screen cleanup:
+
+  * Shapes beyond kill line should be **returned to pool**, not left alive.
+
+### 4.2 Slice & Intersection
+
+* Max slice resolution:
+
+  * Enforce **fixed max points** per slice from Branch 7 and difficulty model (no unbounded point growth). 
+* Intersection detection:
+
+  * Use **broad-phase** first (simple AABB or circle checks vs shapes) before expensive per-edge intersection.
+  * Avoid nested O(N²) loops when shape count is high.
+* Allocations:
+
+  * No per-slice `List` allocations; reuse a **preallocated pool** for temporary arrays.
+
+### 4.3 Portals & Chains
+
+* Hard caps from difficulty model:
+
+  * Max portals per slice, max teleports per shape, global chain limit (from Branch 15). 
+* Teleport logic:
+
+  * Keep it O(1) per teleport – no scanning all portals every frame.
+* Chain scoring:
+
+  * Move any heavy math (logs, powers) to **precomputed curves** if needed.
+
+### 4.4 VFX & Camera (Branch 23)
+
+* All VFX (slice trails, hits, portal FX, combo bursts) must:
+
+  * Use **object pools** and short lifetimes. 
+  * Avoid particle collision / complex shaders over full screen.
+* CameraJuice:
+
+  * Shake/tilt math should be simple and not allocate; use cached per-event structs.
+
+### 4.5 Audio (Branch 24)
+
+* AudioDirector:
+
+  * Use a **small set of AudioSources**; no new sources per sound.
+  * No per-frame `GetComponent` lookups.
+* Clip import:
+
+  * Compressed, appropriate sample rates; keep memory footprint sane.
+
+---
+
+## 5. UNITY SETTINGS TUNING (PROJECT-LEVEL)
+
+### 5.1 Quality & URP
+
+* **Quality Settings**:
+
+  * Target mobile-friendly quality:
+
+    * Shadows: off or very low.
+    * VSync: disabled; rely on target FPS / platform vsync.
+    * Anti-aliasing: 2x–4x MSAA max.
+* **URP Asset**:
+
+  * Render Scale: 1.0 (start here; only reduce if absolutely needed).
+  * Turn off features not used (e.g., SSAO, real-time GI, extra render features).
+
+### 5.2 Physics 2D
+
+From Swing’s optimization guidance: keep physics consistent but cheap. 
+
+* Fixed Timestep: e.g., 0.02 (50 Hz) or 0.0167 (60 Hz) – don’t go lower.
+* Velocity / position iterations: reduce to minimum that still feels correct.
+* Enable continuous collision only where really needed (fast shapes); others can use discrete.
+* Make sure collision checks run **after physics update** in appropriate callbacks (this is already design, just verify). 
+
+### 5.3 Player / Build Settings
+
+* Script backend: **IL2CPP**, .NET Standard (Unity 6 default stack).
+* Code stripping: enabled (Medium/High) once you’ve verified nothing critical is stripped.
+* Target framerate: explicitly set `Application.targetFrameRate = 60` in a central init script.
+* Disable development-only logs in release builds to avoid overhead.
+
+---
+
+## 6. IN-GAME PERFORMANCE OVERLAY
+
+Create a small, **dev-only** overlay (like in Swing docs): 
+
+Displayed values:
+
+* FPS (1 sec avg).
+* ms per frame (smoothed).
+* Counts:
+
+  * Active shapes
+  * Active portals
+  * Active VFX instances
+
+Requirements:
+
+* Toggled via debug key / hidden touch gesture.
+* **Zero allocations** per frame (reuse string builders or preformatted fields).
+* Not included / disabled in release builds (use `#if UNITY_EDITOR` or a simple debug flag).
+
+---
+
+## 7. OPTIMIZATION PROCESS (HOW YOU ACTUALLY DO THIS)
+
+For each test scenario:
+
+1. Run with Profiler attached.
+2. Identify top 2–3 contributors to frame time:
+
+   * Scripts,
+   * Physics2D,
+   * Rendering, etc.
+3. Optimize only one area at a time:
+
+   * e.g., first remove allocations in slice logic, test again.
+   * Then pool any remaining VFX, retest.
+4. After each small change:
+
+   * Confirm behavior is still correct (no broken difficulty, no missing FX).
+   * Note before/after numbers in your Anchor doc (“Perf notes” section).
+
+Repeat until:
+
+* No large spikes.
+* Average FPS > 60 in worst-case test.
+
+---
+
+## 8. FINAL QA / BUILD CHECKLIST
+
+You can call Branch 25 **done** when ALL are true:
+
+* [ ] Editor profiling shows **no per-frame GC allocations** in main gameplay loops. 
+* [ ] Device profiling:
+  – Light, mid, and stress scenarios all stay **≥ 60 fps**, with rare small dips only.
+* [ ] Max active shapes & portals never exceed your designed density / clutter limits. 
+* [ ] Physics 2D settings are tuned (no unnecessary CCD, reasonable iterations) without breaking collisions.
+* [ ] All heavy systems (portals, pattern selection, VFX, audio) show stable, small CPU usage in Profiler.
+* [ ] In-game perf overlay works in dev builds and is disabled for release.
+* [ ] Final release build runs cool enough and feels smooth on at least one mid phone.
+
+Once this is locked, Branch 26 can safely treat Quantum Slice as a **drop-in module** for the Neon Hub without worrying about performance surprises.
+

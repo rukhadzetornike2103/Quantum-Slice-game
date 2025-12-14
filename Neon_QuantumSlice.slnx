@@ -1,0 +1,5 @@
+﻿<Solution>
+  <Project Path="QuantumSlice.csproj" />
+  <Project Path="QuantumSlice.EditModeTests.csproj" />
+  <Project Path="QuantumSlice.Editor.csproj" />
+</Solution>

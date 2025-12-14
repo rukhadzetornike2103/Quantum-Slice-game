@@ -1,0 +1,222 @@
+ANCHOR – Quantum Slice Master Doc
+
+(You already know the drill)
+Holds: full design, art direction, resolution spec, this branch list, and a running “what’s done so far” log.
+
+Every branch starts with:
+
+“Context summary: Branches 1–N did X,Y,Z. Your job: …”
+
+PHASE 1 – Project & World Foundation
+Branch 1 – Unity Project + URP Setup
+
+Create new Unity 6 project.
+
+Install/enable URP, switch to URP in Graphics settings.
+
+HDR + 2D renderer baseline, nothing fancy.
+
+Branch 2 – Resolution, Orientation, Canvas Rules
+
+Set 1080×1920 portrait as target (Game view preset + Player settings).
+
+Configure Canvas Scaler (Scale with Screen Size, 1080×1920 ref).
+
+Establish “UI anchor rules” (top bar, bottom bar safe zones).
+
+Branch 3 – Scene & Folder Skeleton
+
+Create scenes: QS_Bootstrap, QS_Menu, QS_Main.
+
+Create base folder layout:
+
+Assets/QuantumSlice/Scripts, /Prefabs, /Art, /UI, /Audio, /VFX.
+
+Drop in empty root GameObjects (“QuantumSliceRoot”, “UIRoot” etc.) with tags/layers ready.
+
+Branch 4 – Camera & World Framing
+
+Orthographic 2D camera tuned so play area fits nicely in 1080×1920.
+
+World bounds colliders (left/right/top/bottom).
+
+Simple background gradient / solid color.
+
+PHASE 2 – Input & Slice Basics
+Branch 5 – Input Router
+
+One script that abstracts mouse vs touch into events:
+
+OnTouchStart, OnTouchMove, OnTouchEnd.
+
+Tested with dummy debug logs on device.
+
+Branch 6 – Neon Line Rendering
+
+QS_SliceLine prefab with LineRenderer set up for crisp neon.
+
+Simple controller: draw a static line between two points for testing.
+
+Confirm: no blurriness, looks HD on phone.
+
+Branch 7 – Freehand Slice Drawing
+
+Attach line logic to input:
+
+Start line on touch, add points as finger moves, end on release.
+
+Point density clamped (max number of points, min distance).
+
+A small, logged “slice data struct” (list of points, length, etc).
+
+PHASE 3 – Shapes & Motion
+Branch 8 – Shape Prefabs
+
+Create a few shape prefabs: circle, square, triangle.
+
+Proper 2D colliders, Rigidbody2D, and tagging/layering.
+
+Visuals simple but clean (solid neon outline/fill).
+
+Branch 9 – Shape Spawner
+
+QS_ShapeSpawner: spawns shapes at top of screen in lanes.
+
+Parameters: spawn interval, speed, lanes used.
+
+Basic random stream: shapes move down and despawn past a kill line.
+
+Branch 10 – Object Pooling for Shapes
+
+Convert spawner to pool-based.
+
+Simple pool manager just for shapes.
+
+Inspect logs / profiler to ensure no big allocations over time.
+
+PHASE 4 – Slice → Shape Interaction
+Branch 11 – Slice–Shape Intersection Detection
+
+Take slice point list, test against active shapes.
+
+For now: mark shapes as “hit” and highlight them (color flash).
+
+No cutting, no portals yet — just robust detection.
+
+Branch 12 – Defining Cut Events
+
+Decide what a “cut” is (min length, angle, speed).
+
+Emit a CutEvent object containing shape reference, slice direction, energy.
+
+Log + simple debug gizmos showing the cut.
+
+PHASE 5 – Portals & Chain Reactions
+Branch 13 – Basic Portal Pair Prefabs
+
+Create QS_Portal prefab (entrance/exit) with trigger collider and simple VFX.
+
+Manual test: when a shape enters entrance, it teleports to exit with given offset and velocity.
+
+Branch 14 – Turning Cuts into Portals
+
+On CutEvent, spawn matched portal pair near the cut.
+
+Connect entrance/exit references.
+
+Limit: max portal pairs per slice, portal lifetime.
+
+Branch 15 – Chain Reaction Rules
+
+Define how portals alter shape velocity / path.
+
+Add simple scoring bonus when a shape passes through multiple portals.
+
+Implement hard safety caps: max teleports per shape, global chain limit.
+
+PHASE 6 – Game Loop & Difficulty
+Branch 16 – Game State Machine
+
+QS_GameManager with enum states:
+
+Boot, Menu, Countdown, Playing, GameOver.
+
+Hooks to QS_Main and QS_Menu scenes, transitions using SceneManager or in-scene toggles.
+
+Branch 17 – Scoring & Combo System
+
+Score for destroyed shapes / successful chains.
+
+Combo multiplier based on portals used and cuts per unit time.
+
+HUD text updates live.
+
+Branch 18 – Failure Conditions & Run Flow
+
+Define fail: too many shapes missed / stability meter empty.
+
+Trigger GameOver state → show summary panel.
+
+Restart button → reset everything cleanly.
+
+Branch 19 – Difficulty Curves & “Cycles”
+
+Simple “cycle index” that increases as player survives.
+
+Each cycle tweaks: spawn rate, shape types, fall speeds, portal thresholds.
+
+Data-driven via ScriptableObject or config class so later we can tune without code.
+
+PHASE 7 – UI, Menu, Meta Shell
+Branch 20 – HUD Layout (1080×1920)
+
+Place score, combo, stability bar with anchors for portrait.
+
+Test at a couple different aspect ratios.
+
+Branch 21 – Main Menu & Navigation
+
+Main menu scene with buttons:
+
+Play Quantum Slice
+
+Settings (stub)
+
+“Neon Hub” placeholder (for future multi-game menu).
+
+Wiring to load QS_Main.
+
+Branch 22 – Results Screen & Basic Persistence
+
+Simple run summary (score, best chain, cycle reached).
+
+Save best score / basic stats using PlayerPrefs (for now).
+
+PHASE 8 – Juice, Audio, Optimization, Hub Future
+Branch 23 – Visual Effects & Camera Juice
+
+Add slice trail FX, small screen shake or camera bump on big chains.
+
+Portal spawn/close FX.
+
+Tune so performance remains good.
+
+Branch 24 – Audio Pass
+
+Slice sound, portal sound, hit/chain sounds.
+
+Simple music loop with volume duck on GameOver etc.
+
+Branch 25 – Performance & Build Pass
+
+Profile on device, tune physics/line resolution if needed.
+
+Confirm 60fps stable on mid phone.
+
+Branch 26 – Hub Integration Hooks
+
+Document entry point scene and a simple static API like:
+
+NeonHub.StartQuantumSlice()
+
+Notes on how to merge this project into a “Neon Hub” or vice versa.

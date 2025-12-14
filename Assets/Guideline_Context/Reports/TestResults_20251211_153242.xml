@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test-run id="2" testcasecount="11" result="Passed" total="11" passed="11" failed="0" inconclusive="0" skipped="0" asserts="0" engine-version="3.5.0.0" clr-version="4.0.30319.42000" start-time="2025-12-11 11:32:36Z" end-time="2025-12-11 11:32:37Z" duration="0.3205167">
+  <test-suite type="TestSuite" id="1026" name="Neon_QuantumSlice" fullname="Neon_QuantumSlice" runstate="Runnable" testcasecount="11" result="Passed" start-time="2025-12-11 11:32:36Z" end-time="2025-12-11 11:32:37Z" duration="0.320517" total="11" passed="11" failed="0" inconclusive="0" skipped="0" asserts="0">
+    <properties>
+      <property name="platform" value="EditMode" />
+    </properties>
+    <test-suite type="Assembly" id="1015" name="QuantumSlice.EditModeTests.dll" fullname="C:/Users/Trukh/OneDrive/Desktop/Work/Quantum Slice (Game)/Neon_QuantumSlice/Library/ScriptAssemblies/QuantumSlice.EditModeTests.dll" runstate="Runnable" testcasecount="11" result="Passed" start-time="2025-12-11 11:32:36Z" end-time="2025-12-11 11:32:37Z" duration="0.270504" total="11" passed="11" failed="0" inconclusive="0" skipped="0" asserts="0">
+      <properties>
+        <property name="_PID" value="25632" />
+        <property name="_APPDOMAIN" value="Unity Child Domain" />
+        <property name="platform" value="EditMode" />
+        <property name="EditorOnly" value="True" />
+      </properties>
+      <test-suite type="TestSuite" id="1016" name="Tests" fullname="Tests" runstate="Runnable" testcasecount="11" result="Passed" start-time="2025-12-11 11:32:36Z" end-time="2025-12-11 11:32:37Z" duration="0.253845" total="11" passed="11" failed="0" inconclusive="0" skipped="0" asserts="0">
+        <properties />
+        <test-suite type="TestSuite" id="1017" name="EditMode" fullname="Tests.EditMode" runstate="Runnable" testcasecount="11" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.171291" total="11" passed="11" failed="0" inconclusive="0" skipped="0" asserts="0">
+          <properties />
+          <test-suite type="TestFixture" id="1001" name="GameFlowExpandedTests" fullname="Tests.EditMode.GameFlowExpandedTests" classname="Tests.EditMode.GameFlowExpandedTests" runstate="Runnable" testcasecount="4" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.029486" total="4" passed="4" failed="0" inconclusive="0" skipped="0" asserts="0">
+            <properties />
+            <test-case id="1002" name="GameManager_StartPlayingRaisesEventAndResetsTimer" fullname="Tests.EditMode.GameFlowExpandedTests.GameManager_StartPlayingRaisesEventAndResetsTimer" methodname="GameManager_StartPlayingRaisesEventAndResetsTimer" classname="Tests.EditMode.GameFlowExpandedTests" runstate="Runnable" seed="711479129" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.000435" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+            </test-case>
+            <test-case id="1005" name="ScoreSystem_LeaksDriveStabilityToGameOver" fullname="Tests.EditMode.GameFlowExpandedTests.ScoreSystem_LeaksDriveStabilityToGameOver" methodname="ScoreSystem_LeaksDriveStabilityToGameOver" classname="Tests.EditMode.GameFlowExpandedTests" runstate="Runnable" seed="1297072076" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.008565" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+              <output><![CDATA[[QS_ScoreSystem] Run was inactive while GameManager is Playing. Auto-starting run for leak processing.
+[QS_ScoreSystem] ScoreConfig is missing; creating a temporary default.
+[PIPE][ScoreSystem] Leak registered. totalLeaks=1
+[PIPE][Stability] Leak #1, stability 4/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=2
+[PIPE][Stability] Leak #2, stability 3/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=3
+[PIPE][Stability] Leak #3, stability 2/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=4
+[PIPE][Stability] Leak #4, stability 1/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=5
+[PIPE][Stability] Leak #5, stability 0/5
+[PIPE][Stability] Run failed: StabilityDepleted after 5 leaks
+]]></output>
+            </test-case>
+            <test-case id="1004" name="ScoreSystem_ScoreAndBestIncreaseOnKill" fullname="Tests.EditMode.GameFlowExpandedTests.ScoreSystem_ScoreAndBestIncreaseOnKill" methodname="ScoreSystem_ScoreAndBestIncreaseOnKill" classname="Tests.EditMode.GameFlowExpandedTests" runstate="Runnable" seed="2122688113" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.000982" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+              <output><![CDATA[[QS_ScoreSystem] ScoreConfig is missing; creating a temporary default.
+]]></output>
+            </test-case>
+            <test-case id="1003" name="Stability_ResetUsesBaseCapacityWithoutDirector" fullname="Tests.EditMode.GameFlowExpandedTests.Stability_ResetUsesBaseCapacityWithoutDirector" methodname="Stability_ResetUsesBaseCapacityWithoutDirector" classname="Tests.EditMode.GameFlowExpandedTests" runstate="Runnable" seed="2059076275" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.000197" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+            </test-case>
+          </test-suite>
+          <test-suite type="TestFixture" id="1006" name="GameSystemsComprehensiveTests" fullname="Tests.EditMode.GameSystemsComprehensiveTests" classname="Tests.EditMode.GameSystemsComprehensiveTests" runstate="Runnable" testcasecount="5" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.041989" total="5" passed="5" failed="0" inconclusive="0" skipped="0" asserts="0">
+            <properties />
+            <test-case id="1008" name="DifficultyDirector_CycleChangesRaiseEvent" fullname="Tests.EditMode.GameSystemsComprehensiveTests.DifficultyDirector_CycleChangesRaiseEvent" methodname="DifficultyDirector_CycleChangesRaiseEvent" classname="Tests.EditMode.GameSystemsComprehensiveTests" runstate="Runnable" seed="821738146" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.000553" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+            </test-case>
+            <test-case id="1007" name="GameManager_FiresEventsAcrossStateChanges" fullname="Tests.EditMode.GameSystemsComprehensiveTests.GameManager_FiresEventsAcrossStateChanges" methodname="GameManager_FiresEventsAcrossStateChanges" classname="Tests.EditMode.GameSystemsComprehensiveTests" runstate="Runnable" seed="1318237801" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.000496" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+            </test-case>
+            <test-case id="1009" name="ScoreSystem_ComboRampsWithMomentum" fullname="Tests.EditMode.GameSystemsComprehensiveTests.ScoreSystem_ComboRampsWithMomentum" methodname="ScoreSystem_ComboRampsWithMomentum" classname="Tests.EditMode.GameSystemsComprehensiveTests" runstate="Runnable" seed="2083203751" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.000256" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+            </test-case>
+            <test-case id="1011" name="ScoreSystem_RunResetClearsStats" fullname="Tests.EditMode.GameSystemsComprehensiveTests.ScoreSystem_RunResetClearsStats" methodname="ScoreSystem_RunResetClearsStats" classname="Tests.EditMode.GameSystemsComprehensiveTests" runstate="Runnable" seed="2033285519" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.001086" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+              <output><![CDATA[[QS_ScoreSystem] ScoreConfig is missing; creating a temporary default.
+]]></output>
+            </test-case>
+            <test-case id="1010" name="Stability_SoftStrainClampsAndEmits" fullname="Tests.EditMode.GameSystemsComprehensiveTests.Stability_SoftStrainClampsAndEmits" methodname="Stability_SoftStrainClampsAndEmits" classname="Tests.EditMode.GameSystemsComprehensiveTests" runstate="Runnable" seed="605220004" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.000193" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+            </test-case>
+          </test-suite>
+          <test-suite type="TestFixture" id="1012" name="ScoreStabilityGameOverTests" fullname="Tests.EditMode.ScoreStabilityGameOverTests" classname="Tests.EditMode.ScoreStabilityGameOverTests" runstate="Runnable" testcasecount="2" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.083058" total="2" passed="2" failed="0" inconclusive="0" skipped="0" asserts="0">
+            <properties />
+            <test-case id="1013" name="LeaksTriggerGameOverWhenPlaying" fullname="Tests.EditMode.ScoreStabilityGameOverTests.LeaksTriggerGameOverWhenPlaying" methodname="LeaksTriggerGameOverWhenPlaying" classname="Tests.EditMode.ScoreStabilityGameOverTests" runstate="Runnable" seed="1425947518" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.009768" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+              <output><![CDATA[[QS_ScoreSystem] Run was inactive while GameManager is Playing. Auto-starting run for leak processing.
+[QS_ScoreSystem] ScoreConfig is missing; creating a temporary default.
+[PIPE][ScoreSystem] Leak registered. totalLeaks=1
+[PIPE][Stability] Leak #1, stability 4/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=2
+[PIPE][Stability] Leak #2, stability 3/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=3
+[PIPE][Stability] Leak #3, stability 2/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=4
+[PIPE][Stability] Leak #4, stability 1/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=5
+[PIPE][Stability] Leak #5, stability 0/5
+[PIPE][Stability] Run failed: StabilityDepleted after 5 leaks
+]]></output>
+            </test-case>
+            <test-case id="1014" name="TestModeDoesNotContinueAfterGameOver" fullname="Tests.EditMode.ScoreStabilityGameOverTests.TestModeDoesNotContinueAfterGameOver" methodname="TestModeDoesNotContinueAfterGameOver" classname="Tests.EditMode.ScoreStabilityGameOverTests" runstate="Runnable" seed="259825901" result="Passed" start-time="2025-12-11 11:32:37Z" end-time="2025-12-11 11:32:37Z" duration="0.009609" asserts="0">
+              <properties>
+                <property name="retryIteration" value="0" />
+                <property name="repeatIteration" value="0" />
+              </properties>
+              <output><![CDATA[[QS_ScoreSystem] Run was inactive while GameManager is Playing. Auto-starting run for leak processing.
+[QS_ScoreSystem] ScoreConfig is missing; creating a temporary default.
+[PIPE][ScoreSystem] Leak registered. totalLeaks=1
+[PIPE][Stability] Leak #1, stability 4/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=2
+[PIPE][Stability] Leak #2, stability 3/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=3
+[PIPE][Stability] Leak #3, stability 2/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=4
+[PIPE][Stability] Leak #4, stability 1/5
+[PIPE][ScoreSystem] Leak registered. totalLeaks=5
+[PIPE][Stability] Leak #5, stability 0/5
+[PIPE][Stability] Run failed: StabilityDepleted after 5 leaks
+[PIPE][ScoreSystem] Leak registered. totalLeaks=6
+Saving results to: C:/Users/Trukh/AppData/LocalLow/DefaultCompany/Neon_QuantumSlice\TestResults.xml
+]]></output>
+            </test-case>
+          </test-suite>
+        </test-suite>
+      </test-suite>
+    </test-suite>
+  </test-suite>
+</test-run>

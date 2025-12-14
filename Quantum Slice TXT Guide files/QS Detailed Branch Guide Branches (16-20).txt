@@ -1,0 +1,1684 @@
+BRANCH 16 – GAME STATE MACHINE
+(QS_GameManager, scenes, run lifecycle)
+
+---
+
+## 0. Context
+
+By the time this branch runs, you already have:
+
+* Project, scenes, camera, world bounds (`QS_Bootstrap`, `QS_Menu`, `QS_Main`). 
+* Input router + slice drawing + shapes + spawner + pooling (Branches 5–10). 
+* Slice–shape detection + `CutEvent` + portals + chain rules (Branches 11–15). 
+* Difficulty model v1 (D(t), spawnRate, shapeSpeed, portalLimit, etc.) in the design doc, but **not wired** yet. 
+
+Branch 16’s job: give the whole thing a **brain**: clear game states + transitions.
+
+---
+
+## 1. Responsibilities (what this branch owns)
+
+You are creating the **single source of truth** for run flow:
+
+* Central `QS_GameManager` with enum states: `Boot, Menu, Countdown, Playing, GameOver`. 
+* Scene transitions between `QS_Bootstrap`, `QS_Menu`, `QS_Main`.
+* Hooks so other systems know **when** to run/not run:
+
+  * Spawner, portals, difficulty, scoring, failure logic.
+
+This branch **does not** implement scoring numbers, UI, or failure rules yet – it only defines *when* those systems are active and how they transition.
+
+---
+
+## 2. High-level state diagram
+
+Think in terms of **run lifecycle**:
+
+1. **Boot**
+
+   * App starts in `QS_Bootstrap`.
+   * Initialize core singletons, then go to **Menu**.
+
+2. **Menu**
+
+   * `QS_Menu` scene is loaded.
+   * Player sees “Play Quantum Slice” etc. (actual UI in Branch 21). 
+   * On Play: request a new run → transition to **Countdown**.
+
+3. **Countdown**
+
+   * Load `QS_Main` if not loaded yet.
+   * Run a 3-2-1 overlay (visual later).
+   * World is reset, shapes not yet spawning (or spawner in “ready” mode).
+   * When countdown finishes → **Playing**.
+
+4. **Playing**
+
+   * Spawner active; portals, chain logic, difficulty use real time.
+   * Input and slice systems respond normally.
+   * When failure condition triggers (later Branch 18) → **GameOver**.
+
+5. **GameOver**
+
+   * Stop spawner, freeze or let shapes clear.
+   * Emit “run ended” data (score, best chain, cycle reached – used by Branches 17 & 22). 
+   * Show summary / buttons via UI later (Branch 22). 
+   * From here, buttons allow:
+
+     * “Retry” → back to **Countdown** with fresh run.
+     * “Menu” → load `QS_Menu` and go to **Menu** state.
+
+---
+
+## 3. Where QS_GameManager lives
+
+### 3.1 Persistent root
+
+* In `QS_Bootstrap`, create a `GameObject` named `QS_GameManagerRoot`.
+* Attach `QS_GameManager` MonoBehaviour there.
+* On `Awake`, it:
+
+  * Marks itself **DontDestroyOnLoad**.
+  * Ensures “only one instance” (destroy duplicates).
+  * Sets initial state to `Boot`.
+
+`QS_GameManager` is **authoritative** – other scripts never own the state enum.
+
+### 3.2 Scene binder scripts
+
+To avoid hard references across scenes, you need lightweight “binders”:
+
+* In `QS_Menu`:
+
+  * `QS_MenuController` on a `MenuRoot` object.
+  * On Play button pressed, it calls `QS_GameManager.Instance.RequestStartRun()` (static accessor or service locator).
+
+* In `QS_Main`:
+
+  * `QS_MainSceneBinder` on `QuantumSliceRoot`.
+  * Holds inspector references to:
+
+    * `QS_ShapeSpawner`
+    * `QS_PortalSpawner`
+    * `QS_PortalChainRuntime`
+    * Input router / slice controller
+    * Any other world systems that care about state.
+  * On `Start`, it calls something like:
+
+    * `QS_GameManager.Instance.RegisterMainSceneSystems(this)`.
+
+Codex’s job (later) is to wire these references, not invent new structure.
+
+---
+
+## 4. What QS_GameManager must expose
+
+### 4.1 State handling
+
+Core pieces (described, not coded):
+
+* **Enum** `GameState { Boot, Menu, Countdown, Playing, GameOver }`.
+* `GameState CurrentState { get; }` (read-only outside).
+* Methods:
+
+  * `void SetState(GameState newState)` – internal, enforces transitions.
+  * `void RequestStartRun()` – called by menu / hub to start a new run.
+  * `void NotifyRunFailed(FailReason reason)` – called by failure system (Branch 18).
+* Events:
+
+  * `OnStateChanged(GameState from, GameState to)`
+  * `OnRunStarted()` (fires when entering `Playing` from `Countdown`)
+  * `OnRunEnded(RunSummary summary)` (fires when entering `GameOver`).
+
+These events are what **score, combo, HUD, difficulty, failure** branches will listen to later. 
+
+### 4.2 Run timer + difficulty hooks
+
+* `float runTimeSeconds` – only advances while state == `Playing`.
+* `float RunTimeSeconds => runTimeSeconds;`
+* Later, Branch 19 will use `RunTimeSeconds` to compute `D(t)` via the difficulty model. 
+
+Branch 16 just needs to:
+
+* Reset `runTimeSeconds = 0` when entering `Countdown` / `Playing` for a new run.
+* Increment it each frame in `Update` *only if* `CurrentState == Playing`.
+
+---
+
+## 5. How other systems react to state
+
+This branch defines the **contracts** (what other branches must honour):
+
+1. **Input router & slice line system**
+
+   * Must ignore touches unless `CurrentState == Playing` (or optionally accept during countdown for practice – but default: no).
+   * They can either:
+
+     * Check `QS_GameManager.Instance.CurrentState`, or
+     * Listen to `OnStateChanged` and internally enable/disable themselves.
+
+2. **Shape spawner**
+
+   * Enabled only in `Playing`.
+   * When state enters `GameOver`, it must:
+
+     * Stop scheduling spawns.
+     * Optionally clear or gradually despawn existing shapes.
+
+3. **Portals & chain runtime**
+
+   * Should treat `OnRunStarted` as reset moment:
+
+     * Clear chain counts, teleports-per-run counters.
+   * Should treat `OnRunEnded` as “stop reacting” moment for analytics.
+
+4. **Scoring & combo** (Branch 17)
+
+   * Listens to `OnRunStarted` to reset score.
+   * Listens to `OnRunEnded(summary)` to finalize and expose run stats.
+
+5. **Failure system** (Branch 18)
+
+   * Monitors leaks, stability, etc.
+   * When failure condition hits, it *only* calls `QS_GameManager.NotifyRunFailed(reason)`; it does **not** change scenes directly.
+
+All of this is owned by the **guide text** here so later branches don’t fight over who controls flow.
+
+---
+
+## 6. Scene transition rules
+
+### 6.1 Boot → Menu
+
+* In `Boot` state, `QS_GameManager` immediately loads `QS_Menu` via `SceneManager.LoadSceneAsync("QS_Menu")`.
+* When load complete, state becomes `Menu`.
+* If `Neon Hub` exists later (Branch 26), Boot may live there; for now it’s “standalone QS”.
+
+### 6.2 Menu → Countdown → Playing
+
+* Menu Play button:
+
+  * Calls `RequestStartRun()`.
+  * Manager:
+
+    * Loads `QS_Main` (if not already loaded).
+    * Resets any previous run data.
+    * Sets state → `Countdown`.
+* `QS_MainSceneBinder`:
+
+  * On `Awake`/`Start`, registers systems with manager.
+  * Manager waits until binder registration is complete before starting countdown timer.
+* Countdown:
+
+  * For this branch, just a timer float (e.g. 3 seconds) – no UI yet.
+  * When timer ends, manager sets state → `Playing` and fires `OnRunStarted()`.
+
+### 6.3 Playing → GameOver → Menu/Retry
+
+* On `NotifyRunFailed(reason)`:
+
+  * Manager sets state → `GameOver`.
+  * Builds a basic `RunSummary` (time survived, maybe placeholder stats) to pass to listeners.
+* GameOver:
+
+  * Manager is waiting for **UI buttons** (wired in Branch 22) to call either:
+
+    * `RequestStartRun()` again (retry → back to Countdown).
+    * `ReturnToMenu()` (helper that loads `QS_Menu` and sets state → Menu).
+
+You don’t need visible GameOver UI yet; just implement the hooks.
+
+---
+
+## 7. How to drive Codex for this branch
+
+When you actually implement:
+
+1. **Limit Codex scope**
+
+   * “Only modify / create: `QS_GameManager.cs`, `QS_MenuController.cs`, `QS_MainSceneBinder.cs` and the minimal bootstrap script in `QS_Bootstrap` (e.g., `QS_Bootstrapper.cs`). Do not touch portals, difficulty, or spawner logic.”
+
+2. **Feed it the rules**
+
+   * Paste this Branch 16 section + the `QS Branches.txt` snippet defining states. 
+   * Explicitly list the required methods/events/enum, but tell it not to add game logic outside state control.
+
+3. **Unity wiring checklist**
+
+   * Attach `QS_GameManager` in `QS_Bootstrap`.
+   * Attach `QS_MenuController` in `QS_Menu` and wire Play button in Inspector to call its `OnPlayClicked`, which internally calls manager.
+   * Attach `QS_MainSceneBinder` in `QS_Main` and wire its fields via Inspector.
+
+---
+
+## 8. BRANCH 16 DONE CHECKLIST
+
+You tick this branch off when:
+
+* [ ] `QS_GameManager` exists, is **DontDestroyOnLoad**, and exposes `GameState` enum with `Boot, Menu, Countdown, Playing, GameOver`. 
+* [ ] Booting the app flows: `QS_Bootstrap → QS_Menu → QS_Main` via manager, not random scripts.
+* [ ] Input, spawner, and portal systems can query current state and behave correctly (no spawning or slicing while in Menu/GameOver).
+* [ ] A full run can be simulated with a fake failure trigger calling `NotifyRunFailed`, leading into GameOver and then retry or Menu via manager methods.
+* [ ] `runTimeSeconds` is tracked only while state == Playing and resets per run, ready for Branch 19’s difficulty curves.
+
+
+BRANCH 17 – SCORING & COMBO SYSTEM
+(QS_ScoreSystem, combos, hooks to HUD)
+
+---
+
+## 0. CONTEXT SUMMARY
+
+When this branch starts, assume:
+
+* **Core game loop exists**: `QS_GameManager` with `Boot, Menu, Countdown, Playing, GameOver` states, run timer, `OnRunStarted` / `OnRunEnded` events. 
+* **Gameplay is functional**:
+
+  * Input → freehand slice lines (Branches 5–7). 
+  * Shapes spawn, move, pool (Branches 8–10). 
+  * Slices detect hits and emit `CutEvent` (Branches 11–12). 
+  * Portals + chain rules + chain metrics + safety caps implemented (Branches 13–15). 
+* **Difficulty model v1 exists on paper** (`D(t)`, spawnRate, shapeSpeed, maxThreats, missTolerance, etc.) but is only partially wired into runtime systems. 
+
+This branch **does not** add visual HUD layout (that’s Branch 20) or define fail/game over rules (Branch 18). It only creates the **logic** for scores, combos, and exposes clean hooks for UI.
+
+---
+
+## 1. BRANCH GOAL
+
+Create a **central, data-only scoring + combo system** that:
+
+1. Awards score for:
+
+   * Shapes destroyed / successfully cleared.
+   * Portal chains and stylish / efficient slicing.
+2. Maintains a **combo multiplier** based on recent performance (hits vs leaks).
+3. Exposes **events + read-only properties** for HUD and GameOver screens.
+4. Stays fully deterministic and independent of any particular UI implementation.
+
+Think: one brain that everyone else reads. No UI, no sound — just numbers.
+
+---
+
+## 2. WHERE THIS LIVES IN THE PROJECT
+
+### 2.1 Scripts & folders
+
+Under:
+
+* `Assets/QuantumSlice/Scripts/Gameplay/Scoring/`
+
+Create:
+
+* `QS_ScoreSystem.cs` – main runtime MonoBehaviour (or service) attached to `QuantumSliceRoot` in `QS_Main`.
+* Optional small support files:
+
+  * `QS_ScoreConfig.cs` – ScriptableObject or serializable config struct with tunable numbers.
+  * `QS_RunStats.cs` – simple data struct used for summaries.
+
+---
+
+## 3. DATA MODEL – WHAT WE TRACK
+
+### 3.1 Core run stats (per run, reset on `OnRunStarted`)
+
+At minimum:
+
+* `long totalScore` – integer score.
+* `float comboMultiplier` – current multiplier, in `[1.0, maxCombo]`.
+* `int comboTier` – discrete tier index for VFX/audio later.
+* `int shapesDestroyed`
+* `int shapesLeaked` (used by Branch 18 for failure and by difficulty DDA). 
+* `int portalTeleports` / `int portalChainsResolved`
+* `int bestChainLength`
+* `float runTimeSecondsAtBestCombo` (nice stat, optional).
+
+### 3.2 Rolling performance metrics (for DDA / difficulty)
+
+To line up with the difficulty model’s optional **performance score** (`hitRate`, `failRate`, `avgChainLength`): 
+
+Maintain rolling windows (e.g., over last 20–30 seconds):
+
+* `hitSlices` – slices that actually hit something.
+* `totalSlices` – all slices drawn.
+* `failEvents` – leaks / misses.
+* `chainLengths` – list or rolling avg / max for chain lengths.
+
+`QS_ScoreSystem` is the natural place to centralize these counts so that Branch 19 can query them.
+
+---
+
+## 4. SCORE SOURCES – WHAT EARNS POINTS
+
+### 4.1 Base shape destruction
+
+Each **shape resolved successfully** (destroyed by slice, chain, or safe completion depending on design) awards:
+
+* `baseScoreShape(D)` – base points scaled with difficulty.
+
+Example design:
+
+* At low difficulty (cycle 1: `D ≈ 0.1–0.25`) a shape might give ~10–15 points. 
+* At high difficulty (late cycles, `D ≈ 0.8–1.0`) a shape might give ~30–40 points.
+
+You don’t hard-code numbers in this doc; you define rules:
+
+* `baseScoreShape` is a curve from `shapeScoreMin` to `shapeScoreMax` as function of `D`.
+* Optionally multiply by a **shape type weight** (`simple = 1.0`, “hard” shapes later = 1.5, etc. – future-proofing).
+
+### 4.2 Portal chain bonus
+
+Branch 15 already defines **chain length** per shape and raises a `OnChainResolved(shape, chainLength, chainScoreMultiplier)`-style event. This branch uses it like:
+
+* Given `chainLength` and `chainScoreMultiplier` from chain system:
+
+  * BonusScore = `baseScoreShape * chainScoreMultiplier * comboMultiplier`.
+
+`chainScoreMultiplier` rules live in Branch 15; this branch **does not** recompute them, it only applies them.
+
+### 4.3 Slice efficiency / style bonus (lightweight)
+
+Track:
+
+* `sliceHitsCount` – how many shapes a single slice hit.
+* `sliceLength` / `sliceDuration`.
+
+Optional rule:
+
+* If a slice hits **multiple shapes** efficiently (e.g., 2–3+ hits with reasonable length), award a small “multi-hit bonus”:
+
+  * 2 hits: +5% of their combined base scores.
+  * 3+ hits: +10–15%.
+
+But keep this minimal; main spice comes from portals + combo, not crazy style micro-rules.
+
+---
+
+## 5. COMBO SYSTEM DESIGN
+
+### 5.1 Concept
+
+**Combo multiplier** represents how “on fire” the player is:
+
+* Starts at `1.0`.
+* Grows when player is slicing well (high hit rate, no leaks).
+* Drops or resets when player leaks shapes, misses consistently, or stops interacting.
+
+It must:
+
+* Be easy to understand (player feels “I’m on a streak”).
+* Avoid ping-ponging wildly every frame.
+* Be numerically stable (hard caps).
+
+### 5.2 Core variables
+
+In config:
+
+* `float comboStep` – how much multiplier grows per “combo event” (e.g., 0.1–0.2).
+* `float comboDecayPerSecond` – passive decay if player does nothing (e.g., 0.1–0.2).
+* `float maxComboMultiplier` – hard cap, e.g. 3.0–4.0.
+* `int comboHitThreshold` – number of successful hit events per decay window needed to grow.
+
+Runtime:
+
+* `float comboMultiplier`
+* `float comboMomentum` – internal score to smooth behavior (accumulate hits, subtract fails, clamp).
+
+### 5.3 What counts as a “combo-positive” event
+
+Events that increase combo momentum:
+
+* Shape destroyed by slice (weighted by difficulty `D` and shape type).
+* Chain resolved with chainLength ≥ 2.
+* Multi-hit slice (2+ shapes in one slice).
+
+Momentum increments (conceptual):
+
+* +1 for each successful shape kill.
+* +1 additional if it was part of a chain ≥2.
+* +1 additional if slice hit ≥3 shapes.
+
+As momentum crosses thresholds (e.g., 5, 10, 15), comboMultiplier steps up by `comboStep`. This is internal; exact thresholds are inspector fields.
+
+### 5.4 What breaks or reduces combo
+
+Events that **reduce** momentum and/or reset multiplier:
+
+* Shape leaked (missed and crosses danger line).
+* Slice drawn that hits *nothing* when a threat was present (spam/whiff).
+* Extended inactivity (no slices, shapes on screen unaddressed).
+
+Design rule:
+
+* Single small mistake **reduces** combo but doesn’t force full reset:
+
+  * e.g., leak → momentum -X, multiplier down by one tier (e.g., from 2.5 to 2.3).
+* Big mistakes or repeated fails → full reset to 1.0.
+
+All of this is controlled via config so you can tune feel later.
+
+### 5.5 Difficulty interaction
+
+Difficulty model already has `missTolerance(D)` (how many leaks you can survive). 
+
+Tie combo/failure together loosely:
+
+* At low D:
+
+  * Higher tolerance, combo penalties a bit softer (let new players taste big combos).
+* At high D:
+
+  * Fewer tolerated leaks, combo punishes more, but **comboStep** and **maxComboMultiplier** can be slightly higher to reward skill.
+
+Implementation: `QS_ScoreSystem` can simply query current `D` from Branch 19 later; for now, you define that **all thresholds / caps should be functions of D** (via simple curves).
+
+---
+
+## 6. EVENTS & CONTRACTS WITH OTHER SYSTEMS
+
+### 6.1 Inputs into QS_ScoreSystem
+
+Other scripts do **not** directly fiddle with score; they call high-level methods / raise events:
+
+* From shape logic:
+
+  * `OnShapeDestroyed(shape, cause)` – slice, chain, timeout, etc.
+  * `OnShapeLeaked(shape)` – used by failure system and scoring.
+* From slice system:
+
+  * `OnSliceEnded(SliceStats stats)` – includes hits, length, duration, was it a “panic” slice, etc.
+* From portal chain runtime (Branch 15):
+
+  * `OnChainResolved(shape, chainLength, chainScoreMultiplier)`
+* From GameManager:
+
+  * `OnRunStarted()`, `OnRunEnded(RunSummary summary)`.
+
+QS_ScoreSystem subscribes to these and internally updates score, combo, and stats.
+
+### 6.2 Outputs from QS_ScoreSystem
+
+Expose both **events** and **read-only properties**:
+
+* Properties:
+
+  * `long TotalScore { get; }`
+  * `float ComboMultiplier { get; }`
+  * `int ComboTier { get; }`
+  * `int ShapesDestroyed { get; }`
+  * `int ShapesLeaked { get; }`
+  * `int BestChainLength { get; }`
+  * Rolling stats (hitRate, failRate, avgChainLength) for difficulty system.
+
+* Events:
+
+  * `OnScoreChanged(long newScore, long delta)`
+  * `OnComboChanged(float newCombo, int newTier, ComboChangeReason reason)`
+  * `OnHitRegistered(HitContext ctx)` – optional, for juice.
+  * `OnLeakRegistered(LeakContext ctx)` – optional.
+
+Branch 20 (HUD) and Branch 23 (juice) will subscribe to these instead of doing any calculations themselves.
+
+---
+
+## 7. RUNTIME LIFECYCLE (HOW IT INTERACTS WITH GAME STATES)
+
+### 7.1 OnRunStarted (from GameManager)
+
+* Reset all run stats and combo:
+
+  * `totalScore = 0`, `comboMultiplier = 1.0`, `comboTier = 0`, counters zeroed.
+* Clear rolling windows.
+* Enable `QS_ScoreSystem` internal update loop (for decay timers, etc).
+
+### 7.2 While Playing
+
+* Each frame, if `GameState == Playing`:
+
+  * Apply **combo decay** over time if no positive events in the last N seconds.
+  * Maintain rolling windows for DDA (with fixed-size buffers or time-based decay).
+
+### 7.3 OnRunEnded (from GameManager)
+
+* Freeze score & combo.
+* Construct `QS_RunStats` from internal values:
+
+  * Final score, best combo, best chain, time survived, etc.
+* Pass `QS_RunStats` into GameManager’s `RunSummary` or attach it there:
+
+  * Branch 22 will need this for the Results screen and persistence.
+
+---
+
+## 8. DEBUGGING & INSPECTOR KNOBS
+
+To make tuning easier:
+
+* On `QS_ScoreSystem`, expose:
+
+  * `debugShowOverlay` toggle:
+
+    * When true, draw a small in-game overlay with:
+
+      * TotalScore
+      * ComboMultiplier & tier
+      * Current hitRate, failRate, avgChainLength
+      * Recent events (last 3–5 lines).
+  * All key tuning parameters:
+
+    * `shapeScoreMin`, `shapeScoreMax` (base shape rewards).
+    * `comboStep`, `maxComboMultiplier`, `comboDecayPerSecond`.
+    * Momentum gains/losses per event type.
+    * Window durations for rolling stats.
+
+* Provide a **“test mode”** toggle where:
+
+  * QS_ScoreSystem can simulate fake hits/leaks (triggered by keyboard) to verify combo and scoring behavior without real gameplay.
+
+---
+
+## 9. HOW TO DRIVE CODEX FOR THIS BRANCH
+
+When you actually implement with Codex:
+
+1. **Scope**
+
+   * Tell it: “Only create/modify `QS_ScoreSystem`, small config struct/ScriptableObject, and minimal wiring into existing events. Do not change GameManager, portals, or spawner logic beyond adding event hooks.”
+
+2. **Inputs**
+
+   * Provide:
+
+     * This Branch 17 spec.
+     * Snippets of `QS_GameManager` events, `CutEvent` definition, and portal chain event signatures from Branch 15.
+
+3. **Validation checklist**
+
+   * After implementation, you should be able to:
+
+     * Start a run → score = 0, combo = 1.
+     * Destroy shapes → score climbs, combo gradually rises.
+     * Trigger leaks → combo decreases / resets, score doesn’t go down but stops growing fast.
+     * Hit portal chains → visible bonus via larger score deltas.
+     * End run → `QS_RunStats` produced with reasonable values.
+
+---
+
+## 10. BRANCH 17 DONE CHECKLIST
+
+Mark this branch complete when:
+
+* [ ] `QS_ScoreSystem` exists, is attached to `QuantumSliceRoot`, and resets correctly on `OnRunStarted`.
+* [ ] Score increases only via centralized, well-defined inputs (shape destroyed, chain resolved, multi-hit slice), never directly from random scripts.
+* [ ] Combo behavior is stable: grows on streaks, decays or drops on fails, capped at `maxComboMultiplier`.
+* [ ] Rolling stats (`hitRate`, `failRate`, `avgChainLength`) are tracked and ready for Branch 19’s difficulty/flow logic. 
+* [ ] Events/properties exist so HUD (Branch 20) and Results (Branch 22) can read current score/combos without doing their own math.
+
+
+BRANCH 18 – FAILURE CONDITIONS & RUN FLOW
+(Stability meter, leaks, GameOver wiring)
+
+---
+
+## 0. CONTEXT SUMMARY
+
+By the time this branch runs, you already have:
+
+* Full **game state machine**: `Boot, Menu, Countdown, Playing, GameOver` with `QS_GameManager` driving scene flow and run timer. 
+* **Scoring/Combo system** that tracks shapes destroyed, shapes leaked, rolling hit/fail metrics, and exposes events like `OnRunStarted` / `OnRunEnded`.  
+* **Difficulty model v1** that already defines `missTolerance(D)` (how many leaks you can survive) as a function of difficulty scalar `D∈[0,1]`. 
+
+Branch 18’s job: turn “leaks / mistakes” into a **clear, fair fail condition** using a **stability meter**, then drive clean run termination and restart flow.
+
+---
+
+## 1. RESPONSIBILITIES (WHAT THIS BRANCH OWNS)
+
+You are defining **only**:
+
+1. The **Stability System**:
+
+   * A logical “health bar” that goes down when you miss shapes or play sloppily.
+   * Capacity governed by `missTolerance` from difficulty model (wired later via Branch 19). 
+
+2. The **Fail Conditions**:
+
+   * Primary: too many shapes leak past the danger line.
+   * Optional: severe performance meltdown (extreme leak burst) as a hard fail.
+
+3. **Run Flow on Failure**:
+
+   * How we call into `QS_GameManager` to enter `GameOver`.
+   * How we package run stats (score, best chain, cycle reached) for later UI. 
+
+You do **not** build the visual HUD bar or GameOver screen here; those are Branches 20 and 22.
+
+---
+
+## 2. STABILITY METER – CONCEPT
+
+### 2.1 What Stability represents
+
+* Think of **Stability** as “how much chaos the system can take before collapsing”.
+* Internally it’s a **capacity of allowed leaks/mistakes** per run, derived from difficulty:
+
+  * Early: more forgiving (e.g., 5 leaks allowed).
+  * Late: harsh (e.g., 1–2 leaks allowed). 
+
+### 2.2 Data model (no code, just structure)
+
+Per run, Stability System tracks:
+
+* `maxStabilityPoints` – derived from `missTolerance(D)` at the current difficulty band / cycle.
+* `currentStabilityPoints` – starts equal to `maxStabilityPoints`.
+* `leaksUsed` – how many “hard leaks” have occurred this run.
+* `softStrain` – a float 0–1 representing “strain” from near-misses, whiffs, panic spam, etc (optional but nice).
+* `normalizedStability` – `currentStabilityPoints / maxStabilityPoints`, 0–1, for HUD.
+
+The **only thing** that actually causes GameOver is `currentStabilityPoints <= 0`. `softStrain` is for future tuning (e.g., flashing bar, soft DDA adjustments).
+
+---
+
+## 3. WHAT COUNTS AS A “LEAK” OR MISTAKE
+
+### 3.1 Hard leaks (stability points down)
+
+Events that consume stability:
+
+* A shape tagged as “threat” crosses the **danger line** without being resolved (slice/chain/etc).
+* Optional: certain portal failures (e.g., shape teleports into an instant-death zone) count as 2 points, but keep that for later tuning.
+
+For this branch, define clean rules:
+
+* **Every leaked threat** = 1 stability point lost (default).
+* Late-game, difficulty can optionally map some shape types to cost 2 points, but that’s a data concern (config) not logic.
+
+These leak events are already being tracked by scoring as `shapesLeaked`; we **do not duplicate** logic – Stability subscribes to the same “OnShapeLeaked” / leak event. 
+
+### 3.2 Soft penalties (don’t directly kill run)
+
+Things that should **feel bad** but not instantly end runs:
+
+* Repeated slices that hit nothing while dangerous shapes are present.
+* Letting many shapes pile up near the bottom (danger band) without addressing them.
+
+Stability System responds by:
+
+* Increasing `softStrain` gradually.
+* Optionally making future stability points **worth more visually** (HUD pulse, warning colors) but not changing the core math.
+
+These soft signals are available to:
+
+* Difficulty system (Branch 19) as part of `failRate` and performance metrics. 
+* Juice (Branch 23) for visual/audio “you’re in trouble” feedback. 
+
+---
+
+## 4. STABILITY & DIFFICULTY: HOW THEY TALK
+
+The difficulty model already defines `missTolerance(D)` and cycles of 30s with different `MissTol` values.
+
+You set contracts and expectations here:
+
+1. **At run start**:
+
+   * Difficulty system gives Stability an initial `missTolerance` (e.g., 5).
+   * Stability sets:
+
+     * `maxStabilityPoints = missTolerance`
+     * `currentStabilityPoints = maxStabilityPoints`.
+
+2. **As time passes / cycle increases**:
+
+   * Branch 19 is allowed to adjust `maxStabilityPoints` between cycles (e.g., 5 → 4 → 3 → 2 → 1+).
+   * On each update:
+
+     * If difficulty layer sends a new `missTolerance`, Stability:
+
+       * Updates `maxStabilityPoints`.
+       * Ensures `currentStabilityPoints` does **not increase** (no free healing) but clamps if needed so `currentStabilityPoints <= maxStabilityPoints`.
+
+3. **Dynamic Difficulty Adjustment**:
+
+   * DDA uses `failRate` and `hitRate` from ScoreSystem to adjust `EffectiveDifficulty(t, perf)`. 
+   * Stability exposes:
+
+     * `normalizedStability` and maybe “time since last leak” to DDA.
+   * Rule of thumb:
+
+     * Very low stability + bad perf = DDA should ease off slightly (but this will be implemented in Branch 19, not here).
+
+---
+
+## 5. FAILURE LOGIC – WHEN TO END A RUN
+
+### 5.1 Primary fail rule
+
+Core rule:
+
+* **If** `currentStabilityPoints <= 0`
+* **Then**:
+
+  * Trigger a single **Run Failed** event → call `QS_GameManager.NotifyRunFailed(FailReason.StabilityDepleted)` (or equivalent).
+
+Safeguards:
+
+* Once stability hits 0 and failure is triggered, **further leaks are ignored** for that run.
+* Stability System has an internal `hasTriggeredFail` flag to prevent double GameOver.
+
+### 5.2 Optional “burst fail” rule
+
+To avoid “death by a thousand cuts” being too slow at high difficulty, you can define:
+
+* If **N leaks** occur within **M seconds** (e.g., 3 leaks in 1.5 seconds) and `currentStabilityPoints` > 0, either:
+
+  * Immediately drain remaining stability and fail (panic collapse), or
+  * Apply a larger single hit (e.g., -2 points) and flash warnings.
+
+But this should be configurable and **off by default** for v1 to reduce complexity. The guide should note the option without forcing implementation now.
+
+---
+
+## 6. RUN FLOW ON FAILURE
+
+### 6.1 What happens when fail triggers
+
+When Stability decides the run is over:
+
+1. It sends **one** “run failed” notification to GameManager with a clear reason enum (e.g., `StabilityDepleted`).
+
+2. `QS_GameManager`:
+
+   * Transitions state from `Playing` → `GameOver`. 
+   * Stops further spawn from the ShapeSpawner (via its state hooks).
+   * Fires `OnRunEnded(RunSummary summary)` event with:
+
+     * Score/combos from `QS_ScoreSystem`.
+     * Time survived, cycle reached (once Branch 19 exists).
+     * Final stability/ leak count.
+
+3. Scoring system:
+
+   * Freezes numbers, no more score increments after GameOver.
+   * Packs leak counts & best chain into the summary data.
+
+4. Input & portals:
+
+   * Either:
+
+     * Stop accepting new slices (recommended), or
+     * Allow limited input for some “post-death” slow-mo; but default = off for clarity.
+
+### 6.2 Restart vs Menu
+
+Branch 18 defines **logical flow**, Branches 20–22 handle actual UI buttons.
+
+Contracts:
+
+* GameOver screen (Branch 22) will have:
+
+  * “Retry” → call `QS_GameManager.RequestStartRun()` (or similar) to return to Countdown → Playing. 
+  * “Menu” → call a `ReturnToMenu()` helper to load `QS_Menu` and set state → Menu.
+
+* Stability System must handle:
+
+  * Resetting its internal state when `OnRunStarted` fires for a new run:
+
+    * `currentStabilityPoints = maxStabilityPoints`
+    * `leaksUsed = 0`, `softStrain = 0`, `hasTriggeredFail = false`.
+
+---
+
+## 7. UNITY & WIRING STRUCTURE
+
+### 7.1 Where the Stability System lives
+
+* New script: **`QS_StabilitySystem`** in `Assets/QuantumSlice/Scripts/Gameplay/`.
+* Attached to `QuantumSliceRoot` in `QS_Main` scene (same place as ScoreSystem).
+
+It has:
+
+* Serialized config block:
+
+  * Default `maxStabilityPoints` for early dev testing.
+  * Multipliers for soft strain effects (used later by HUD/juice).
+* Public read-only properties:
+
+  * `CurrentStabilityPoints`, `MaxStabilityPoints`, `NormalizedStability`, `LeaksUsed`.
+* Public methods/events:
+
+  * `OnShapeLeaked(...)` listener.
+  * `OnRunStarted()`, `OnRunEnded(...)` listeners from GameManager.
+  * Event `OnStabilityChanged(current, max)` for HUD.
+  * Event `OnFailTriggered(FailReason reason)` which calls into GameManager once.
+
+Note: you describe these names to Codex so it wires things consistently, but you keep them as *contracts*, not code.
+
+### 7.2 Connections to other systems
+
+* **Shape / spawn system**:
+
+  * When a shape crosses the danger line, it raises “shape leaked” event (already used by score). Stability subscribes to the same center event.
+
+* **GameManager**:
+
+  * Subscribes to `OnFailTriggered` from Stability.
+  * Calls `StabilitySystem.OnRunStarted` / `OnRunEnded` when state changes.
+
+* **ScoreSystem**:
+
+  * Continues to track `shapesLeaked`; no double counting.
+  * Optionally subscribes to `OnStabilityChanged` for future features (e.g., extra score when staying at full stability).
+
+* **HUD (later)**:
+
+  * Will bind a slider/ bar to `NormalizedStability` and listen to `OnStabilityChanged`.
+
+---
+
+## 8. DEBUGGING & SAFETY RAILS
+
+To keep this bulletproof:
+
+* Add a simple **debug overlay** toggle on Stability:
+
+  * Shows current / max stability, leaksUsed, time since last leak.
+
+* Ensure **fail triggers exactly once per run**:
+
+  * Internal boolean guard.
+  * A validation log: “Run failed: StabilityDepleted after X leaks, t=Y seconds”.
+
+* Guard against edge cases:
+
+  * If `missTolerance(D)` ever becomes 0 due to misconfig, treat it as 1 (never allow 0-capacity runs). 
+  * If difficulty tries to *increase* `missTolerance` mid-run (for debugging), Stability may allow **raising `maxStabilityPoints` but not auto-heal `current`**, to avoid cheap refills unless explicitly desired.
+
+---
+
+## 9. HOW TO DRIVE CODEX FOR THIS BRANCH
+
+When you actually implement:
+
+1. **Tell Codex the scope**:
+
+   * “Create `QS_StabilitySystem` and wire it into existing shape-leak event, ScoreSystem, and GameManager. Do not change difficulty math; only consume `missTolerance` if provided later.”
+
+2. **Provide context**:
+
+   * Paste:
+
+     * Branch 18 spec (this text).
+     * Snippets showing:
+
+       * GameManager’s states and `OnRunStarted` / `OnRunEnded` / `NotifyRunFailed`.
+       * ScoreSystem’s leak events & run stats struct.
+       * Difficulty doc section that defines `missTolerance(D)`.
+
+3. **Unity wiring checklist**:
+
+   * Attach `QS_StabilitySystem` to `QuantumSliceRoot`.
+   * Ensure shape-leak logic calls a central “OnShapeLeaked” event that both ScoreSystem and Stability subscribe to.
+   * Test: manually trigger a leak → stability decreases, then when it hits zero, GameOver fired exactly once and run flow behaves as designed.
+
+---
+
+## 10. BRANCH 18 DONE CHECKLIST
+
+You mark this branch complete when:
+
+* [ ] Leaking shapes clearly reduces a Stability value that starts full at run start.
+* [ ] Stability capacity is driven by `missTolerance` (either from a config field for now, or plumbed later by Branch 19). 
+* [ ] When Stability reaches zero, the run reliably transitions to `GameOver` through GameManager, with summary data generated once. 
+* [ ] Restarting from GameOver or Menu cleanly resets Stability, leaksUsed, and internal flags for a fresh run.
+* [ ] There are no cases where the player keeps playing while in `GameOver`, or where multiple GameOvers fire for a single collapse.
+
+
+BRANCH 19 – DIFFICULTY CURVES & “CYCLES”
+(D scalar, cycles, pattern banks, fairness hooks)
+
+---
+
+## 0. CONTEXT SUMMARY
+
+By the time this branch starts, you already have:
+
+* **Game state & run timer** via `QS_GameManager` (`Boot, Menu, Countdown, Playing, GameOver`) with `runTimeSeconds`. 
+* **Scoring/combos** with rolling stats (hitRate, failRate, avgChainLength) for DDA. 
+* **Stability system** with `missTolerance` concept, leaks, GameOver wiring. 
+* **Spawn system** (shapes, pooling) and **portal chain system** with limits, but using mostly static values so far.
+
+You also already have the **math design doc** for difficulty: D(t), spawnRate(D), shapeSpeed(D), maxThreats(D), missTolerance(D), portalLimit(D), pattern selection, fairness windows, and DDA. 
+
+Branch 19’s job is to **turn that doc into runtime behavior**.
+
+---
+
+## 1. BRANCH GOAL (WHAT 19 OWNS)
+
+You are building the **central difficulty brain**:
+
+1. A single **Difficulty Director** that:
+
+   * Computes **D(t)** (and later `EffectiveDifficulty(t, perf)`).
+   * Tracks **cycleIndex** and cycle timing.
+   * Pushes tuned parameters into other systems (spawner, portals, stability, pattern selector).
+
+2. A **data-driven cycle config** (ScriptableObject / config class) matching the difficulty table. 
+
+3. A **pattern selection layer** (pattern banks + anti-repetition + fairness checks) that sits between Difficulty and the ShapeSpawner. 
+
+This branch **does not** draw UI or change visual feel directly; it only drives numbers and pattern choices.
+
+---
+
+## 2. WHERE THIS LIVES
+
+Create a dedicated folder:
+
+* `Assets/QuantumSlice/Scripts/Difficulty/`
+
+Core scripts this branch is allowed to define:
+
+* `QS_DifficultyDirector` (main MonoBehaviour – the boss).
+* `QS_DifficultyConfig` (ScriptableObject containing cycle configs).
+* `QS_CycleConfig` (serializable per-cycle struct).
+* `QS_PatternBank` & `QS_SlicePattern` definitions (data only).
+* `QS_SpawnPatternDriver` (non-Mono or small component that bridges Difficulty → ShapeSpawner).
+
+You **do not** rewrite `QS_ShapeSpawner` or portal scripts; you add **clear APIs** they expose and Difficulty calls into.
+
+---
+
+## 3. D(t) + CYCLES – CORE MODEL
+
+### 3.1 Difficulty scalar D(t)
+
+Use the design doc’s **BaseDifficulty** curve and keep it centralized. 
+
+Requirements:
+
+* `QS_DifficultyDirector` owns a pure function:
+
+  * `float BaseDifficulty(float tSeconds)` – implements the exponential ease-in curve.
+
+* D is always **clamped** to `[0,1]`.
+
+### 3.2 EffectiveDifficulty with DDA
+
+Use the documented formula: `EffectiveDifficulty(t, perf)`. 
+
+* `perf` comes from **ScoreSystem** rolling stats:
+
+  * `hitRate`, `failRateNorm`, `chainNorm`.
+* The director should implement:
+
+  * `float EffectiveDifficulty(float tSeconds, float perf)`
+
+    * `baseD = BaseDifficulty(tSeconds)`
+    * Adjustment `±0.15` based on perf.
+
+The director exposes:
+
+* `float CurrentD { get; }` – the **effective** D after DDA.
+* Internal: store both `baseD` and `effectiveD` for debugging and overlays.
+
+### 3.3 Cycle index & cycle config
+
+Use the 30s cycle concept and the table in `QS Difficulty increments`. 
+
+* Define:
+
+  * `int CycleIndex` – 1-based cycle number (1,2,3…).
+  * `float cycleDurationSeconds = 30f`.
+  * `cycleIndex = 1 + floor(runTimeSeconds / cycleDurationSeconds)`.
+
+* **QS_CycleConfig** per row in the table should have:
+
+  * `int cycleIndex` (1–7, with 7+ as “infinite tail”).
+  * `float tMin, tMax` – range (for docs/debug; runtime uses runTime).
+  * Approx **D-range** for the cycle (from table).
+  * Ranges for:
+
+    * spawnRate (min–max shapes / sec)
+    * shapeSpeed (min–max units / sec)
+    * maxThreats (min–max)
+    * portalLimit (min–max)
+    * missTolerance (single value or narrow range).
+
+Match the data qualitatively to design:
+
+* cycles 1–7+ as in the file (lower D, slow, forgiving → higher D, fast, harsh). 
+
+**Contract:** at runtime the director:
+
+* Looks up the active `QS_CycleConfig` based on `CycleIndex`.
+* Blends between that config’s min/max values using **CurrentD** to get precise numbers.
+
+---
+
+## 4. MAPPING D INTO GAME LEVERS
+
+Use the 6 levers defined in the doc: spawnRate, shapeSpeed, maxThreats, pattern complexity, missTolerance, portal chaos. 
+
+### 4.1 Functions (no code, just interface)
+
+`QS_DifficultyDirector` must provide **read-only properties**:
+
+* `float SpawnRate { get; }`     // shapes per second
+* `float ShapeSpeed { get; }`    // base downward speed
+* `int MaxThreats { get; }`
+* `int MissTolerance { get; }`   // for Stability
+* `int PortalLimit { get; }`     // for portal chaos
+* `float ComplexityWeight { get; }` // 0..1 influences pattern tier choice
+
+Each property:
+
+* Is recomputed whenever:
+
+  * CurrentD changes (per frame in Playing), or
+  * CycleIndex changes (every 30s).
+
+The math should **follow the formulas** from the doc (lerps, powers) but apply cycle-specific min/max from `QS_CycleConfig`. 
+
+### 4.2 Pushing values into other systems
+
+Director is not passive; it actively notifies:
+
+* **ShapeSpawner**
+
+  * Methods (design them; Codex will implement):
+
+    * `SetSpawnRate(float shapesPerSecond)`
+    * `SetBaseSpeed(float speed)`
+    * `SetMaxThreats(int count)`
+    * `SetFairnessSettings(FairnessConfig cfg)` (see §5).
+
+* **Stability System**
+
+  * Provide `MissTolerance`:
+
+    * On `OnRunStarted` and whenever CycleIndex changes, call:
+
+      * `stability.SetMaxStability(MissTolerance)` or equivalent. 
+
+* **Portal/Chain System**
+
+  * Provide `PortalLimit` and `ComplexityWeight`:
+
+    * On updates, call `portalSystem.SetPortalDifficulty(PortalLimit, ComplexityWeight)` which it uses to:
+
+      * Clamp active portals per slice/run.
+      * Optionally adjust chain multipliers or portal lifetimes (within safe ranges defined in Branch 15). 
+
+---
+
+## 5. FAIRNESS CONSTRAINTS & SPAWN SAFETY
+
+You already have fairness math in the doc: T_impact windows + concurrency. 
+
+Branch 19 must define **how** that math is used in runtime:
+
+### 5.1 Fairness config
+
+Create a small config struct:
+
+* `FairnessConfig` with fields:
+
+  * `float H` – vertical distance spawn→danger line (world units).
+  * `float T_action_min` – minimal time to draw a decisive slice (~0.55s).
+  * `float K_concurrency` – concurrency factor (~1.3).
+  * `float T_margin` – reaction margin (0.15–0.2s). 
+
+These constants come from your difficulty doc and should be serialized so you can tune.
+
+### 5.2 Spawn safety checker responsibilities
+
+Either as part of Difficulty or as a helper, define a non-Mono class, e.g. `QS_SpawnFairnessChecker`, that ShapeSpawner uses to decide:
+
+* Given a **candidate spawn** with speed `vNew` and spawn time `tNow`:
+
+  * Compute `deadlineNew = tNow + H / vNew`.
+  * Compare against existing dangerous shapes’ deadlines (`deadline_i`). 
+
+Rules Difficulty imposes:
+
+* Do **not** spawn if:
+
+  * `countDangerous >= MaxThreats`.
+  * OR for all `i`, |deadlineNew - deadline_i| < `T_action_min / K_concurrency`.
+
+So Branch 19 defines the **contract**:
+
+* `bool CanSpawnThreat(SpawnCandidate c, List<ActiveThreat> existing);`
+* Spawner must call this before actually enqueuing/spawning shapes.
+
+Director must also ensure fairness values slightly **scale with D**:
+
+* Late game: you may slightly reduce `T_action_min` or increase `K_concurrency` to allow more overlap, but never violate the human baseline from doc (~0.7s minimum window). 
+
+---
+
+## 6. PATTERN BANKS & ANTI-REPETITION
+
+This is the **PCG layer**: patterns + tags + constrained selection. 
+
+### 6.1 Data structures
+
+Create the data types from the doc (no code, just fields):
+
+* `enum DifficultyTier { Easy, Medium, Hard }`
+
+* `enum AxisLoad { Left, Right, Center, Spread, Cross }`
+
+* `enum SkillTag { SimpleSlice, MultiCut, PortalChain, Precision, PanicClear }`
+
+* `class SpawnEvent` – minimal:
+
+  * `float timeOffset`
+  * `ShapeType shapeType`
+  * `int laneIndex`
+  * `float speedScale`
+  * Optional: `bool portalFriendly`.
+
+* `class QS_SlicePattern`:
+
+  * `string id`
+  * `DifficultyTier tier`
+  * `AxisLoad axisLoad`
+  * `SkillTag skillType`
+  * `float chainPotential` (0..1)
+  * `List<SpawnEvent> events` 
+
+These patterns should be stored in `QS_PatternBank` ScriptableObjects so you can author them by hand.
+
+### 6.2 Pattern selection algorithm
+
+`QS_SpawnPatternDriver` is the “pattern brain” and owns:
+
+* A **beat timer** (every 2–3 seconds) that decides when to spawn a new pattern. 
+* A small queue `lastPatternIds` (size 4) to avoid immediate repeats.
+
+Per beat:
+
+1. Ask DifficultyDirector for:
+
+   * `CurrentD` → map into target `DifficultyTier`:
+
+     * D in [0.0, 0.3) → mostly Easy
+     * D in [0.3, 0.7) → mix Easy/Medium
+     * D in [0.7, 1.0] → Medium/Hard 
+
+2. Filter pattern candidates where:
+
+   * `tier` near target (±1).
+   * `id` not in last N.
+   * `axisLoad` not repeated 3× in a row.
+   * Passing the global concurrency / fairness check (using deadlines). 
+
+3. Assign weights:
+
+   * `weight = baseWeight[tier] * (1 + chainPotential * chainBias)` as in doc. 
+
+4. Weighted random selection.
+
+5. For the chosen pattern, schedule its `SpawnEvent`s into ShapeSpawner:
+
+   * Convert `timeOffset` into actual times based on the beat start.
+   * Ensure each event is run through fairness checker before final spawn.
+
+---
+
+## 7. DDA WIRES (PERFORMANCE → DIFFICULTY)
+
+Use ScoreSystem’s rolling metrics to compute `perf`. 
+
+### 7.1 Data from ScoreSystem
+
+Director needs read-only access to:
+
+* `hitRate` – fraction of slices that hit something.
+* `failRateNorm` – leaks per minute scaled into [0,1].
+* `chainNorm` – normalized average chain length.
+
+ScoreSystem must expose either:
+
+* A method: `GetPerformanceSnapshot(out float hitRate, out float failRateNorm, out float chainNorm)`
+* or properties.
+
+### 7.2 Perf → EffectiveDifficulty
+
+Per DDA spec:
+
+* `perf = 0.5 * hitRate - 0.3 * failRateNorm + 0.2 * chainNorm`
+* Clamp `perf` to [-1, +1].
+* `EffectiveDifficulty(t, perf) = clamp01(BaseDifficulty(t) + 0.15f * perf)`.
+
+`QS_DifficultyDirector` runs this each update and uses **EffectiveDifficulty** as `CurrentD`. 
+
+High perf → slightly faster D increase, low perf → softer.
+
+---
+
+## 8. RUNTIME FLOW & UNITY WIRING
+
+### 8.1 Lifecycle
+
+* On `OnRunStarted` (from GameManager):
+
+  * Reset cycleIndex, beat timers, lastPatternIds, DDA buffers.
+  * Initialize `CurrentD` from `BaseDifficulty(0)`.
+
+* Each frame during `Playing`:
+
+  * Update `runTime` from GameManager (no separate timer).
+  * Compute `baseD` and `perf`, then `CurrentD`.
+  * Update cycleIndex based on runTime.
+  * Recompute and push:
+
+    * SpawnRate, ShapeSpeed, MaxThreats into ShapeSpawner.
+    * MissTolerance into Stability.
+    * PortalLimit / ComplexityWeight into Portal system.
+  * Step the pattern driver’s beat timer and pick patterns when due.
+
+* On `OnRunEnded`:
+
+  * Stop pattern beats and difficulty updates.
+  * Optionally store last cycleIndex and D for run summary.
+
+### 8.2 Inspector & Debug
+
+`QS_DifficultyDirector` should have:
+
+* `debugOverlay` toggle:
+
+  * CurrentD, baseD, perf.
+  * CycleIndex, SpawnRate, ShapeSpeed, MaxThreats.
+  * Pattern tier distribution (counts).
+
+* References in Inspector:
+
+  * `QS_ShapeSpawner`, `QS_StabilitySystem`, `QS_PortalChainRuntime`, `QS_ScoreSystem`.
+
+---
+
+## 9. HOW TO DRIVE CODEX FOR THIS BRANCH
+
+When you actually implement:
+
+1. Tell Codex the **strict scope**:
+
+   * “Create `QS_DifficultyDirector`, `QS_DifficultyConfig + CycleConfig`, `QS_PatternBank + QS_SlicePattern`, and `QS_SpawnPatternDriver`. Modify `QS_ShapeSpawner`, `QS_StabilitySystem`, and `QS_PortalChainRuntime` **only** to add public setters / event hooks – do not rewrite their internals.”
+
+2. Feed it:
+
+   * The `QS Branches.txt` chunk for Branch 19. 
+   * `QS Difficulty increments.txt` sections for D(t), mapping, fairness, patterns, DDA.
+
+3. Emphasize:
+
+   * No magic singletons or random GameObject.Find; all references wired via `QuantumSliceRoot` and inspector.
+   * All difficulty values read-only outside director.
+
+---
+
+## 10. BRANCH 19 DONE CHECKLIST
+
+You can mark Branch 19 complete when:
+
+* [ ] `QS_DifficultyDirector` exists and exposes `CurrentD`, `CycleIndex`, and the lever properties.
+* [ ] ShapeSpawner visibly changes spawn rate and speed over time according to D/cycles.
+* [ ] Stability’s leak capacity clearly shrinks across cycles via `MissTolerance(D)`. 
+* [ ] Portal chaos (portal counts / chain intensity) increases but respects safety caps defined in Branch 15. 
+* [ ] Pattern selection uses tagged patterns and avoids repetition using the documented constraints. 
+* [ ] DDA visibly nudges difficulty: playing well speeds the curve up a bit, playing poorly softens it, without wild swings or unfair spikes.
+
+BRANCH 20 – HUD LAYOUT (1080×1920 PORTRAIT)
+
+---
+
+### 0. Context Summary
+
+* Branches 1–4: Project + URP + 1080×1920 portrait + base scenes/folders + camera/world framing. 
+* Branches 5–15: Input → line drawing → shapes → portals → chain rules. 
+* Branches 16–19: Game state machine, scoring/combo logic, failure/run flow, difficulty cycles (data-driven). 
+* Swing project already uses a clean UI organization with HUD_Canvas, Menu_Canvas, Debug_Canvas – reuse that mental model. 
+
+Your job in this branch: design and implement the **in-run HUD** layout for Quantum Slice (QS_Main), anchored to **1080×1920 portrait**, with **score, combo, stability/“health” meter, and cycle indicator**, ready to be driven by the systems from Branches 16–19. **No fancy animations/juice; just clean, production-ready layout + wiring points.**
+
+---
+
+### 1. Responsibilities (Scope of THIS Branch)
+
+This branch **DOES**:
+
+* Define **HUD visual structure** and anchors for 1080×1920 portrait.
+* Implement a **single HUD Canvas** prefab that can be reused across scenes.
+* Create a **HUD controller script** that exposes public fields/events for Codex to wire into Score/Combo/Stability/Difficulty.
+* Ensure the HUD is **resolution safe** across common device aspect ratios (16:9, 19.5:9, 20:9, etc.).
+* Reserve visual real estate so the **slice play area stays clear** of UI.
+
+This branch **DOES NOT**:
+
+* Implement complex animations, audio reactions, or VFX (Branch 23). 
+* Implement main menu UI (Branch 21) or game-over/results panels (Branch 22). 
+* Change game logic for difficulty, scoring, or fail conditions – it only **displays** them.
+
+---
+
+### 2. Files, Folders & Naming
+
+Target folder layout (under what Branch 3 created): 
+
+* `Assets/QuantumSlice/UI/`
+
+  * `Prefabs/`
+
+    * `QS_HUD_Canvas.prefab`
+  * `Scripts/`
+
+    * `QS_HUDController.cs` (logic holder – later filled by Codex)
+    * `QS_SafeAreaFitter.cs` (optional, if you decide to handle notches in this branch)
+  * `Sprites/` (simple panel backgrounds, icons)
+
+    * `hud_panel_top.png`
+    * `hud_panel_bottom.png`
+    * `icon_combo.png`
+    * `icon_cycle.png`
+    * `icon_stability.png`
+
+Scene objects (QS_Main):
+
+* `UIRoot`
+
+  * `HUD_Canvas` (instance of `QS_HUD_Canvas.prefab`)
+  * (Later) `Menu_Canvas`, `Debug_Canvas`, etc., following the Swing pattern. 
+
+---
+
+### 3. Canvas & Global Settings (1080×1920 Portrait)
+
+On `HUD_Canvas`:
+
+* **Canvas**
+
+  * Render Mode: **Screen Space – Overlay**
+  * Pixel Perfect: **off** (URP + HDR handles this fine)
+* **Canvas Scaler**
+
+  * UI Scale Mode: **Scale With Screen Size**
+  * Reference Resolution: **1080 × 1920** (portrait, width × height) 
+  * Screen Match Mode: **Match Width Or Height**
+  * Match: **1.0** (favor height; guarantees vertical positioning consistency)
+  * Reference Pixels Per Unit: **100** (standard; don’t obsess here)
+* **Graphic Raycaster**
+
+  * Leave default; needed for pause buttons later.
+
+Optional safe area handling (especially for notches):
+
+* Add a root child under `HUD_Canvas`:
+
+  * `SafeAreaPanel` (full-screen RectTransform; anchors min (0,0), max (1,1), pivot (0.5,0.5))
+* Later, `QS_SafeAreaFitter` script will:
+
+  * Read `Screen.safeArea` and adjust `SafeAreaPanel`’s offsets.
+  * Ensure all HUD elements are **children of `SafeAreaPanel`**, not directly of the Canvas.
+
+For now, just structure it so `SafeAreaPanel` exists and everything else is inside it.
+
+---
+
+### 4. HUD Layout – High-Level UX Rules
+
+Design goals:
+
+* **Top = Information** (score, highscore, combo, cycle).
+* **Bottom = Survival** (stability/health bar + micro status).
+* **Center = Gameplay** (no large UI over the slice area).
+* The player’s **eye triangle**:
+
+  * Top-left: score & highscore.
+  * Top-right: cycle / difficulty.
+  * Bottom-center: stability bar and combo flare.
+
+We base this on classic arcade HUD patterns and your neon aesthetic from Swing/Swing docs, but adapted for portrait. 
+
+---
+
+### 5. Detailed RectTransform Layout (Reference: 1080×1920)
+
+All RectTransform sizes are **reference values** at 1080×1920. With Canvas Scaler, they’ll scale automatically.
+
+**Hierarchy under `SafeAreaPanel`:**
+
+* `TopBar`
+
+  * `ScoreGroup`
+
+    * `Label_Score`
+    * `Text_Score`
+    * `Text_HighScore`
+  * `CycleGroup`
+
+    * `Icon_Cycle`
+    * `Text_Cycle`
+  * `ComboGroup`
+
+    * `Icon_Combo`
+    * `Text_Combo`
+* `BottomBar`
+
+  * `StabilityGroup`
+
+    * `Icon_Stability`
+    * `Bar_Stability_Back`
+    * `Bar_Stability_Fill`
+    * (Optional) `Text_StabilityPercent`
+
+Optional later (stub only, can be empty now):
+
+* `PauseButton` (top-right small icon button – actual pause logic in another branch)
+* `DebugOverlay` (small text block for dev; can mirror Swing’s pattern). 
+
+**5.1 TopBar Transform**
+
+* Anchors:
+
+  * Min: (0, 1)
+  * Max: (1, 1)
+  * Pivot: (0.5, 1)
+* Position:
+
+  * Anchored Position: (0, 0)
+* Size:
+
+  * Height: **~220 px** (≈ 11–12% of 1920)
+  * Width: stretch across full width.
+* Visual:
+
+  * Background Image: `hud_panel_top.png`
+  * Color: dark translucent (alpha ≈ 0.5) to keep neon shapes legible behind.
+
+**ScoreGroup (Top-left cluster)**
+
+* Anchors:
+
+  * Min: (0, 0)
+  * Max: (0, 1)
+  * Pivot: (0, 0.5)
+* Size:
+
+  * Width: ~420 px
+* Content:
+
+  * `Label_Score`: tiny text “SCORE” (all caps).
+  * `Text_Score`: main number (big, bold).
+  * `Text_HighScore`: small “BEST: 000000” under/above.
+
+**CycleGroup (Top-right cluster)**
+
+* Anchors:
+
+  * Min: (1, 0)
+  * Max: (1, 1)
+  * Pivot: (1, 0.5)
+* Size:
+
+  * Width: ~360 px
+* Content:
+
+  * `Icon_Cycle`: little orbit/portal icon.
+  * `Text_Cycle`: “CYCLE 03” or “CYCLE 3 · D2” (include difficulty tier if you want; branch 19 defines cycles). 
+
+**ComboGroup (Top-center)**
+
+* Anchors:
+
+  * Min: (0.35, 0)
+  * Max: (0.65, 1)
+  * Pivot: (0.5, 0.5)
+* Size:
+
+  * Width: ~400 px
+* Content:
+
+  * `Icon_Combo`: lightning/chain icon.
+  * `Text_Combo`: “x3 COMBO” or “CHAIN x7”.
+* Purpose:
+
+  * Forces the player to glance at the center top when big chains happen (later, Branch 23 can add pulses here).
+
+---
+
+### 6. BottomBar & Stability Layout
+
+**BottomBar Transform**
+
+* Anchors:
+
+  * Min: (0, 0)
+  * Max: (1, 0)
+  * Pivot: (0.5, 0)
+* Size:
+
+  * Height: **~260 px** (slightly taller than top)
+* Visual:
+
+  * Background Image: `hud_panel_bottom.png` or simple rounded rectangle.
+  * Keep opacity modest to keep shape silhouettes readable.
+
+**StabilityGroup (Bottom center)**
+
+* Anchors:
+
+  * Min: (0.1, 0)
+  * Max: (0.9, 1)
+  * Pivot: (0.5, 0.5)
+* Size:
+
+  * Height: ~160 px.
+* Content:
+
+  * `Icon_Stability`: left, ~96×96 px.
+  * `Bar_Stability_Back`: large rounded rect (full width minus padding).
+  * `Bar_Stability_Fill`: child Image using **Filled** type (Horizontal).
+  * Optional `Text_StabilityPercent`: “STABILITY 73%” overlay or under bar.
+
+Gameplay intent:
+
+* `Bar_Stability_Fill` maps to the **failure condition** from Branch 18 (stability meter empty = fail). 
+* This is the player’s primary “health” signal – must be **large and readable** in peripheral vision.
+
+---
+
+### 7. Text & Font Guidelines
+
+* Use **TextMeshProUGUI** for all text (as Swing setup does). 
+* Font Style:
+
+  * Score: bold, 60–72 pt at ref resolution.
+  * Labels (SCORE, CYCLE, COMBO): 24–30 pt, semi-bold.
+  * Stability percent: 32–40 pt, medium.
+* Color scheme:
+
+  * Text: near-white or very light cyan.
+  * Important: lean on **HDR emission** in materials for icon sprites, but keep text readability first (avoid pure neon yellow for text).
+
+---
+
+### 8. Data Wiring Expectations (for Codex / Future Branches)
+
+Create `QS_HUDController` with serialized fields only (no full code here, just responsibilities):
+
+* Serialized references:
+
+  * `TextMeshProUGUI scoreText`
+  * `TextMeshProUGUI highScoreText`
+  * `TextMeshProUGUI comboText`
+  * `TextMeshProUGUI cycleText`
+  * `Image stabilityFillImage` (the bar)
+  * Optional: `TextMeshProUGUI stabilityPercentText`
+* Public methods/events the **game systems** will call:
+
+Examples of what the code should *accomplish* (not exact signatures):
+
+* “SetScore(int value)” → format with leading zeros / thousands separators.
+* “SetHighScore(int value)”.
+* “SetCombo(int combo, bool showNow)” → updates text and triggers future visual pulses.
+* “SetCycle(int cycleIndex)” → show “CYCLE 1/2/3…”.
+* “SetStability(float normalized01)” → update fill amount; clamp between 0 and 1.
+* “SetGameState(GameState state)” → hide HUD for GameOver/Menu if needed later.
+
+Codex’s job when implementing:
+
+* Subscribes to **Score/Combo events** from Branch 17 system. 
+* Subscribes to **Stability/fail metric** from Branch 18.
+* Subscribes to **cycle index/difficulty** from Branch 19.
+* Ensures **no direct scene searches** every frame (no heavy `FindObjectOfType` loops); wiring is **done via inspector** as much as possible.
+
+---
+
+### 9. Aspect Ratio & Device Testing Procedure
+
+Your checklist for this branch:
+
+1. In Game view, create presets:
+
+   * 1080×1920 (ref)
+   * 720×1600
+   * 1080×2400 (taller)
+   * 1440×2560 (high DPI older phones)
+2. In each preset:
+
+   * No HUD element should **leave the screen**.
+   * TopBar and BottomBar should stay pinned to edges.
+   * Central slice play area (roughly 20%–80% vertically) should have **no large UI** overlapping shapes.
+3. In QS_Main:
+
+   * Start a dummy run (even if shapes/portals are simple).
+   * Confirm that you can **draw slices freely** without your finger covering the stability bar or critical info.
+   * Confirm all texts remain readable even when scaled down.
+
+If safe area fitter is used:
+
+* Simulate notch devices (Unity’s Game view device presets) to confirm that **TopBar / BottomBar margins adjust** and content doesn’t get cut off by camera holes/notches.
+
+---
+
+### 10. “Branch 20 Done” Checklist
+
+Mark this branch complete when ALL of the following are true:
+
+* [ ] `QS_HUD_Canvas.prefab` exists under `Assets/QuantumSlice/UI/Prefabs/` and can be instanced in `QS_Main`.
+* [ ] Canvas scaler is set to **Scale With Screen Size, 1080×1920** and behaves correctly. 
+* [ ] TopBar shows **score, highscore, combo, cycle** and looks clean at 1080×1920.
+* [ ] BottomBar shows a **large stability bar** and optional percentage.
+* [ ] Nothing in the HUD overlaps the core slice gameplay zone in a way that feels unfair.
+* [ ] `QS_HUDController` exists with all serialized refs assigned and a clear intent for how game logic will talk to it.
+* [ ] HUD looks acceptable (no clipping, no microscopic fonts) at **at least three** different aspect ratios.
+
+Once all boxes are checked, Branch 21 can safely assume:
+
+* “HUD exists, is wired for data, and I only need to worry about menu navigation and transitions; in-run display is solved.”
+
